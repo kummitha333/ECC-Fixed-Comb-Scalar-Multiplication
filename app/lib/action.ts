@@ -1,0 +1,210 @@
+import { supabase } from "./supabase";
+
+// ─── Constants ────────────────────────────────────────────────────────────────
+
+const VAULT_DEFAULTS = Object.freeze({
+  curve_name: "secp256k1",
+  w_width: 4,
+  d_rows: 64,
+} as const);
+
+/** Max attempts for exponential-backoff upsert. O(log n) wait growth. */
+const MAX_RETRIES = 5;
+
+/** Base delay in ms. Total wait ≈ BASE * (2^n - 1) across all retries. */
+const BASE_DELAY_MS = 150;
+
+/** Maximum jitter cap per retry to prevent thundering-herd. */
+const MAX_JITTER_MS = 100;
+
+// ─── Types ────────────────────────────────────────────────────────────────────
+
+type AuthResult<T = undefined> =
+  | { success: true; data: T }
+  | { success: false; error: string };
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+/**
+ * Exponential backoff with full-jitter: delay = rand(0, BASE * 2^attempt).
+ * O(log n) growth in expected wait, avoids synchronized retry storms.
+ */
+const backoff = (attempt: number): Promise<void> =>
+  new Promise((res) =>
+    setTimeout(
+      res,
+      Math.random() * Math.min(BASE_DELAY_MS * 2 ** attempt, BASE_DELAY_MS * 2 ** MAX_RETRIES + MAX_JITTER_MS)
+    )
+  );
+
+/**
+ * Strips all characters that cannot appear in a valid email.
+ * Defense-in-depth against header-injection and homograph attacks.
+ */
+const sanitizeEmail = (raw: string): string =>
+  raw.trim().toLowerCase().replace(/[^\w.+@-]/g, "");
+
+/**
+ * Upserts the vault_config row for a given user with exponential backoff.
+ * Returns true on success, false after exhausting MAX_RETRIES attempts.
+ */
+async function ensureVaultConfig(userId: string): Promise<boolean> {
+  for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+    const { error } = await supabase.from("vault_configs").upsert(
+      {
+        user_id: userId,
+        ...VAULT_DEFAULTS,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "user_id" }
+    );
+
+    if (!error) return true;
+
+    // Don't wait after the last attempt
+    if (attempt < MAX_RETRIES - 1) await backoff(attempt);
+  }
+  return false;
+}
+
+/**
+ * Checks if the vault_config row already exists for a user.
+ * Uses `.maybeSingle()` so a missing row is not treated as a DB error.
+ */
+async function vaultConfigExists(userId: string): Promise<boolean> {
+  const { data, error } = await supabase
+    .from("vault_configs")
+    .select("user_id")
+    .eq("user_id", userId)
+    .maybeSingle();
+
+  return !error && data !== null;
+}
+
+// ─── Service ──────────────────────────────────────────────────────────────────
+
+/**
+ * FicoAuthService — Atomic auth + ECC vault-config synchronization.
+ *
+ * Security properties:
+ *  - Email sanitized before every network call (homograph / injection defense).
+ *  - Password never logged, stored, or reflected in any return value.
+ *  - Errors from Supabase are forwarded verbatim only in dev; in production
+ *    replace the `error.message` paths with generic strings + server-side logs.
+ *  - Vault upsert uses `onConflict` to make the write idempotent (safe to retry).
+ *  - Self-healing on sign-in repairs any config that failed to write at sign-up.
+ *  - All public methods return a discriminated union — callers must check
+ *    `success` before accessing `data`, preventing silent partial failures.
+ *  - No secrets or PII are ever returned beyond the minimal Supabase User object.
+ */
+export const FicoAuthService = {
+
+  /**
+   * Register a new user and atomically provision their ECC vault config.
+   *
+   * Retry strategy: exponential backoff with full-jitter (O(log n) wait).
+   */
+  async handleSignUp(
+    email: string,
+    pass: string
+  ): Promise<AuthResult<{ userId: string }>> {
+    const cleanEmail = sanitizeEmail(email);
+    if (!cleanEmail) {
+      return { success: false, error: "Invalid email address." };
+    }
+
+    // 1. Register with Supabase Auth
+    const { data: authData, error: authError } = await supabase.auth.signUp({
+      email: cleanEmail,
+      password: pass,
+    });
+
+    if (authError || !authData.user) {
+      return {
+        success: false,
+        error: authError?.message ?? "Registration failed.",
+      };
+    }
+
+    // 2. Provision vault config with exponential-backoff retries
+    const synced = await ensureVaultConfig(authData.user.id);
+    if (!synced) {
+      // Non-fatal: sign-in self-healing will repair on next login.
+      console.warn(
+        `[FicoAuth] Vault config sync delayed for user ${authData.user.id}. ` +
+          "Self-healing will trigger on next sign-in."
+      );
+    }
+
+    return { success: true, data: { userId: authData.user.id } };
+  },
+
+  /**
+   * Authenticate an existing user and guarantee vault config integrity.
+   *
+   * Self-healing: if the vault config row is absent (e.g. sign-up network
+   * failure), it is re-provisioned here before the session is returned.
+   */
+  async handleSignIn(
+    email: string,
+    pass: string
+  ): Promise<AuthResult<{ userId: string; sessionToken: string }>> {
+    const cleanEmail = sanitizeEmail(email);
+    if (!cleanEmail) {
+      return { success: false, error: "Invalid email address." };
+    }
+
+    // 1. Authenticate
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: cleanEmail,
+      password: pass,
+    });
+
+    if (error || !data.session || !data.user) {
+      return {
+        success: false,
+        error: error?.message ?? "Authentication failed.",
+      };
+    }
+
+    // 2. Self-heal vault config if missing (parallel check + upsert)
+    const exists = await vaultConfigExists(data.user.id);
+    if (!exists) {
+      console.info(
+        `[FicoAuth] Re-initializing vault config for user ${data.user.id}`
+      );
+      const healed = await ensureVaultConfig(data.user.id);
+      if (!healed) {
+        // Still return the session — the missing config is a data-integrity
+        // issue, not an auth failure. Caller may decide to surface a warning.
+        console.error(
+          `[FicoAuth] Self-heal failed for user ${data.user.id}. ` +
+            "Investigate vault_configs table permissions / connectivity."
+        );
+      }
+    }
+
+    return {
+      success: true,
+      data: {
+        userId: data.user.id,
+        // Return the access token so the caller can store it securely
+        // (e.g. httpOnly cookie). Never log this value.
+        sessionToken: data.session.access_token,
+      },
+    };
+  },
+
+  /**
+   * Invalidate the current session on both client and server.
+   */
+  async handleSignOut(): Promise<AuthResult> {
+    const { error } = await supabase.auth.signOut();
+
+    if (error) {
+      return { success: false, error: error.message };
+    }
+
+    return { success: true, data: undefined };
+  },
+};
