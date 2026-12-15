@@ -1,36 +1,33 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# ECC Fixed-Base Comb Validation Workbench
 
-## Getting Started
+A browser-based teaching and evaluation tool for comparing elliptic-curve scalar multiplication methods. The research benchmark compares Double-and-Add, the LSB-first Binary Method, Sliding Window, and Fixed-Base Comb on secp256k1.
 
-First, run the development server:
+## Run locally
 
 ```bash
+npm install
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open `http://localhost:3000`, then choose **Research Benchmark** or navigate directly to `/research-bench`.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Run a batch of 1, 4, 16, or 32 reproducible 256-bit scalars against the same generator point. The comb and sliding-window tables are built once per batch; their setup operations are included in aggregate totals. Each result is checked against Double-and-Add. The benchmark performs one warm-up batch, then three measured batches, and reports mean time per scalar. You can export the result and browser details as JSON.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## What the project demonstrates
 
-## Learn More
+- Fixed-Base Comb uses weighted point multiples in a precomputation table and processes scalar bits by columns.
+- Precomputation can make one-off operations slower, while reuse over a batch can reduce total point operations and latency per scalar.
+- All methods use the same curve, generator, and scalar sequence; every output is compared with a reference result.
+- Setup cost, online cost, aggregate operation counts, and measured time are reported separately.
 
-To learn more about Next.js, take a look at the following resources:
+Fixed-Base Comb is an established algorithm. The project contribution is the interactive, setup-aware batch comparison and correctness-report workflow; it does not claim to invent the comb method.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Security scope
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+The file round-trip screen is an educational deterministic XOR demonstration, not secure document encryption. The custom JavaScript `BigInt` curve arithmetic is not constant-time. Do not use the demo to protect real files, keys, or secrets.
 
-## Deploy on Vercel
+## Production build
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+```bash
+npm run build
+```

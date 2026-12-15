@@ -1,39 +1,44 @@
 "use client";
 
 import { useState, useMemo, useRef } from "react";
+import type { ECCSharedState, ECCParams, ECCMethodResult, ECPoint } from "./ECCShared";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Lock, Upload, Activity, BarChart2, TrendingUp,
   Copy, Download, Check, ChevronRight, ArrowRight, RefreshCw
 } from "lucide-react";
-import {  scalarMulFixedCombo, runAllMethods,  encryptBytes,validateECCParams,  C, modeTokens, getStyles,  Card, Label, Badge, SectionTitle, StatPill,  StepNav, EccParamsPanel, PublicKeyCard,  KeyHeroCard, OperationStatsCard, ComparisonTable, LiveBenchmark,  HistoryPanel,
+import {  scalarMulFixedCombo, runAllMethods,  encryptBytes,validateECCParams,  C, modeTokens, getStyles,  Card, Label, SectionTitle,  StepNav, EccParamsPanel, PublicKeyCard,  KeyHeroCard, OperationStatsCard, ComparisonTable, LiveBenchmark,
 } from "./ECCShared";
 
-export default function ECCEncrypt({ shared, onSwitchToDecrypt }) {
+type EncryptResult = { point: NonNullable<ECPoint>; ops: { adds: number; doubles: number }; trace: Array<{ step: number; op: string; opsTotal: number; [key: string]: string | number | undefined }>; envelope: string; encTime: number; totalTime: number };
+
+export default function ECCEncrypt({ shared, onSwitchToDecrypt }: { shared: ECCSharedState; onSwitchToDecrypt: () => void }) {
   const [step, setStep] = useState(0);
-  const [params, setParams] = useState({ p: "17", a: "2", b: "2", gx: "5", gy: "1" });
+  const [params, setParams] = useState<ECCParams>({ p: "17", a: "2", b: "2", gx: "5", gy: "1" });
   const [privateKey, setPrivateKey] = useState("7");
   const [showKey, setShowKey] = useState(false);
-  const [fileBytes, setFileBytes] = useState(null);
+  const [fileBytes, setFileBytes] = useState<Uint8Array | null>(null);
   const [fileName, setFileName] = useState("");
   const [fileType, setFileType] = useState("");
   const [computing, setComputing] = useState(false);
-  const [encResult, setEncResult] = useState(null);
-  const [results, setResults] = useState(null);
+  const [encResult, setEncResult] = useState<EncryptResult | null>(null);
+  const [results, setResults] = useState<ECCMethodResult[] | null>(null);
   const [copied, setCopied] = useState(false);
   // resultKey increments on every new encryption — forces OperationStatsCard re-mount
   const [resultKey, setResultKey] = useState(0);
-  const fileRef = useRef();
+  const fileRef = useRef<HTMLInputElement>(null);
 
   const t = modeTokens("enc");
   const validation = useMemo(() => validateECCParams(params, privateKey), [params, privateKey]);
 
-  const handleFile = (file) => {
+  const handleFile = (file?: File) => {
     if (!file) return;
     setFileName(file.name);
     setFileType(file.type || "application/octet-stream");
     const reader = new FileReader();
-    reader.onload = (ev) => setFileBytes(new Uint8Array(ev.target.result));
+    reader.onload = (ev) => {
+      if (ev.target?.result instanceof ArrayBuffer) setFileBytes(new Uint8Array(ev.target.result));
+    };
     reader.readAsArrayBuffer(file);
   };
 
@@ -45,6 +50,7 @@ export default function ECCEncrypt({ shared, onSwitchToDecrypt }) {
         const { p, a, G, k } = validation;
         const t0 = performance.now();
         const { point, ops, trace } = scalarMulFixedCombo(k, G, a, p);
+        if (!point) throw new Error("The selected private key produced the point at infinity");
         const encTime = performance.now() - t0;
         const envelope = encryptBytes(fileBytes, point.x, fileType, fileName);
         const totalTime = performance.now() - t0;
@@ -64,7 +70,7 @@ export default function ECCEncrypt({ shared, onSwitchToDecrypt }) {
           fileName, fileType, success: true,
         });
         setStep(1);
-      } catch (e) { alert("Encryption error: " + e.message); }
+      } catch (e) { alert("Encryption error: " + (e instanceof Error ? e.message : String(e))); }
       finally { setComputing(false); }
     }, 500);
   };
@@ -117,10 +123,10 @@ export default function ECCEncrypt({ shared, onSwitchToDecrypt }) {
                       </div>
                     )}
                     <div style={{ fontSize: 9.5, color: C.light, marginTop: 3 }}>PDF, DOCX, PNG, JPG, TXT, ZIP, MP4… any format</div>
-                    <input ref={fileRef} type="file" style={{ display: "none" }} onChange={e => handleFile(e.target.files[0])} />
+                    <input ref={fileRef} type="file" style={{ display: "none" }} onChange={e => handleFile(e.target.files?.[0])} />
                   </div>
                   <div style={{ fontSize: 9.5, color: C.light, lineHeight: 1.6 }}>
-                    File is read as raw bytes and XOR-encrypted. Original filename and MIME type are embedded in the envelope header and fully restored on decryption.
+                    Educational demonstration: file bytes are XOR-transformed using a deterministic stream seeded from Q.x. Filename and MIME type are stored in the envelope and restored on decryption.
                   </div>
                 </Card>
                 <Card alt style={{ padding: "16px 20px" }}>
@@ -132,6 +138,7 @@ export default function ECCEncrypt({ shared, onSwitchToDecrypt }) {
                     <span>k·G → Q</span><ChevronRight size={10} /><span>Q.x → KeyStream</span><ChevronRight size={10} /><span>XOR bytes → Envelope</span>
                   </div>
                 </Card>
+                
               </div>
               <EccParamsPanel
                 params={params} setParams={setParams}

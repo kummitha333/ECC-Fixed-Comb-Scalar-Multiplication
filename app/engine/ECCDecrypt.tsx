@@ -11,28 +11,36 @@ import {
   decryptEnvelope,
   validateECCParams,
   C, modeTokens, getStyles,
-  Card, Label, Badge, SectionTitle,
+  Card, Label, SectionTitle,
   StepNav, EccParamsPanel, PublicKeyCard,
   KeyHeroCard, OperationStatsCard, ComparisonTable, LiveBenchmark,
 } from "./ECCShared";
+import type { ECCSharedState, ECCMethodResult, ECPoint, ECCParams } from "./ECCShared";
 
-export default function ECCDecrypt({ shared }) {
+type DecryptResult = {
+  point: NonNullable<ECPoint>; ops: { adds: number; doubles: number };
+  trace: Array<{ step: number; op: string; opsTotal: number; [key: string]: string | number | undefined }>;
+  eccTime: number; totalTime: number; decBytes: Uint8Array | null;
+  decFileType: string | null; decFileName: string | null; decError: string | null; keyMismatch: string | null;
+};
+
+export default function ECCDecrypt({ shared }: { shared: ECCSharedState }) {
   const [step, setStep] = useState(0);
-  const [params, setParams] = useState(() => shared.lastParams || { p: "17", a: "2", b: "2", gx: "5", gy: "1" });
+  const [params, setParams] = useState<ECCParams>(() => shared.lastParams || { p: "17", a: "2", b: "2", gx: "5", gy: "1" });
   const [privateKey, setPrivateKey] = useState(() => shared.lastKey || "7");
   const [showKey, setShowKey] = useState(false);
   const [envelope, setEnvelope] = useState(() => shared.lastEnvelope || "");
   // locked = true when envelope was loaded via file upload or pre-loaded from encrypt session
   const [envelopeLocked, setEnvelopeLocked] = useState(() => !!shared.lastEnvelope);
   const [showUnlockToast, setShowUnlockToast] = useState(false);
-  const [uploadedKeyData, setUploadedKeyData] = useState(null);
+  const [uploadedKeyData, setUploadedKeyData] = useState<{ Qx: string; Qx_hex?: string } | null>(null);
   const [computing, setComputing] = useState(false);
-  const [decResult, setDecResult] = useState(null);
-  const [results, setResults] = useState(null);
+  const [decResult, setDecResult] = useState<DecryptResult | null>(null);
+  const [results, setResults] = useState<ECCMethodResult[] | null>(null);
   const [showPlain, setShowPlain] = useState(false);
   const [resultKey, setResultKey] = useState(0);
-  const encFileRef = useRef();
-  const textareaRef = useRef();
+  const encFileRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const t = modeTokens("dec");
   const validation = useMemo(() => validateECCParams(params, privateKey), [params, privateKey]);
@@ -47,10 +55,11 @@ export default function ECCDecrypt({ shared }) {
   }, [shared.lastEnvelope, shared.lastParams, shared.lastKey]);
 
   // ── File loader ──────────────────────────────────────────────
-  const handleEncFile = (file) => {
+  const handleEncFile = (file?: File) => {
     if (!file) return;
     const reader = new FileReader();
     reader.onload = (ev) => {
+      if (typeof ev.target?.result !== "string") return;
       setEnvelope(ev.target.result.trim());
       setEnvelopeLocked(true);
       setShowUnlockToast(false);
@@ -82,19 +91,19 @@ export default function ECCDecrypt({ shared }) {
 
   const cancelUnlock = () => setShowUnlockToast(false);
 
-  const handleEnvelopeChange = (e) => {
+  const handleEnvelopeChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     if (envelopeLocked) return;
     setEnvelope(e.target.value);
   };
 
-  const clearEnvelope = (e) => {
+  const clearEnvelope = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     setEnvelope("");
     setEnvelopeLocked(false);
     setShowUnlockToast(false);
   };
 
-  const handleKeyLoaded = (keyData) => setUploadedKeyData(keyData);
+  const handleKeyLoaded = (keyData: { Qx: string; Qx_hex?: string }) => setUploadedKeyData(keyData);
 
   // ── Core decrypt ─────────────────────────────────────────────
   const doDecrypt = () => {
@@ -105,19 +114,23 @@ export default function ECCDecrypt({ shared }) {
         const { p, a, G, k } = validation;
         const t0 = performance.now();
         const { point, ops, trace } = scalarMulFixedCombo(k, G, a, p);
+        if (!point) throw new Error("The selected private key produced the point at infinity");
         const eccTime = performance.now() - t0;
 
-        let keyMismatch = null;
+        let keyMismatch: string | null = null;
         if (uploadedKeyData) {
           const uploadedQx = BigInt(uploadedKeyData.Qx);
           if (point.x !== uploadedQx) keyMismatch = `Uploaded key Q.x does not match computed Q.x — verify your private key and curve parameters.`;
         }
 
-        let decBytes = null, decFileType = null, decFileName = null, decError = null;
+        let decBytes: Uint8Array | null = null;
+        let decFileType: string | null = null;
+        let decFileName: string | null = null;
+        let decError: string | null = null;
         try {
           const res = decryptEnvelope(envelope.trim(), point.x);
           decBytes = res.bytes; decFileType = res.fileType; decFileName = res.fileName;
-        } catch (e) { decError = e.message; }
+        } catch (e) { decError = e instanceof Error ? e.message : String(e); }
 
         const totalTime = performance.now() - t0;
         setDecResult({
@@ -130,11 +143,11 @@ export default function ECCDecrypt({ shared }) {
         shared.addHistory({
           mode: "decrypt", method: "Fixed-Combo",
           ops: ops.adds + ops.doubles, latency: totalTime,
-          fileName: decFileName, fileType: decFileType,
+          fileName: decFileName ?? undefined, fileType: decFileType ?? undefined,
           success: !decError && !keyMismatch,
         });
         setStep(1);
-      } catch (e) { alert("ECC error: " + e.message); }
+      } catch (e) { alert("ECC error: " + (e instanceof Error ? e.message : String(e))); }
       finally { setComputing(false); }
     }, 500);
   };
@@ -150,7 +163,8 @@ export default function ECCDecrypt({ shared }) {
 
   const downloadDecrypted = () => {
     if (!decResult?.decBytes) return;
-    const blob = new Blob([decResult.decBytes], { type: decResult.decFileType || "application/octet-stream" });
+    const bytes = Uint8Array.from(decResult.decBytes);
+    const blob = new Blob([bytes.buffer], { type: decResult.decFileType || "application/octet-stream" });
     const url = URL.createObjectURL(blob);
     Object.assign(document.createElement("a"), { href: url, download: decResult.decFileName || "decrypted_file" }).click();
     URL.revokeObjectURL(url);
@@ -169,7 +183,7 @@ export default function ECCDecrypt({ shared }) {
   const isTextContent = decResult?.decFileType?.startsWith("text") || decResult?.decFileName?.match(/\.(txt|md|csv|json|xml|js|ts|py|html|css)$/i);
   const textContent = decResult?.decBytes && isTextContent ? new TextDecoder().decode(decResult.decBytes) : null;
   const isImage = decResult?.decFileType?.startsWith("image");
-  const imageSrc = decResult?.decBytes && isImage ? URL.createObjectURL(new Blob([decResult.decBytes], { type: decResult.decFileType })) : null;
+  const imageSrc = decResult?.decBytes && isImage ? URL.createObjectURL(new Blob([Uint8Array.from(decResult.decBytes).buffer], { type: decResult.decFileType ?? undefined })) : null;
 
   const envelopeSourceLabel = shared.lastEnvelope && envelope === shared.lastEnvelope
     ? "Pre-loaded from encryption session"
@@ -207,7 +221,7 @@ export default function ECCDecrypt({ shared }) {
                   >
                     <Upload size={20} color={envelope ? t.pri : C.light} style={{ margin: "0 auto 6px", display: "block" }} />
                     <div style={{ fontSize: 11, color: envelope ? t.pri : C.mid, fontWeight: 600 }}>Click or drag .enc file</div>
-                    <input ref={encFileRef} type="file" style={{ display: "none" }} accept=".enc,.txt" onChange={e => handleEncFile(e.target.files[0])} />
+                    <input ref={encFileRef} type="file" style={{ display: "none" }} accept=".enc,.txt" onChange={e => handleEncFile(e.target.files?.[0])} />
                   </div>
 
                   {/* Textarea wrapper */}
@@ -343,7 +357,7 @@ export default function ECCDecrypt({ shared }) {
                   </AnimatePresence>
                 </Card>
 
-                <PublicKeyCard point={null} mode="dec" onKeyLoaded={handleKeyLoaded} />
+                  <PublicKeyCard point={null} privateKey={privateKey} mode="dec" onKeyLoaded={handleKeyLoaded} />
                 {uploadedKeyData && (
                   <div className="ok-box" style={{ padding: "10px 14px" }}>
                     <div style={{ fontSize: 10.5, color: C.green, fontWeight: 600, marginBottom: 3 }}>✓ Public key loaded for verification</div>
@@ -363,6 +377,9 @@ export default function ECCDecrypt({ shared }) {
                     <span>k·G → Q</span><ChevronRight size={10} /><span>Q.x → KeyStream</span><ChevronRight size={10} /><span>XOR → Original file</span>
                   </div>
                 </Card>
+                <div className="err-box" style={{ fontSize: 10, lineHeight: 1.6 }}>
+                  Demo only: this envelope uses a deterministic XOR transform and has no integrity protection. It is not secure document encryption.
+                </div>
               </div>
 
               <EccParamsPanel
@@ -440,7 +457,7 @@ export default function ECCDecrypt({ shared }) {
                     <div>
                       <span style={{ fontSize: 11, color: C.green, fontWeight: 700 }}>✓ Decryption successful</span>
                       <span style={{ fontSize: 10.5, color: C.mid, marginLeft: 8 }}>
-                        {decResult.decFileName} · {decResult.decFileType} · {decResult.decBytes.length.toLocaleString()} bytes
+                        {decResult.decFileName} · {decResult.decFileType} · {(decResult.decBytes?.length ?? 0).toLocaleString()} bytes
                       </span>
                     </div>
                   </div>

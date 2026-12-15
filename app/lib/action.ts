@@ -48,7 +48,23 @@ const sanitizeEmail = (raw: string): string =>
  * Upserts the vault_config row for a given user with exponential backoff.
  * Returns true on success, false after exhausting MAX_RETRIES attempts.
  */
-async function ensureVaultConfig(userId: string): Promise<boolean> {
+type VaultConfigError = {
+  code: string;
+  message: string;
+  details: string | null;
+  hint: string | null;
+};
+
+async function ensureVaultConfig(
+  userId: string
+): Promise<{ success: true } | { success: false; error: VaultConfigError }> {
+  let lastError: VaultConfigError = {
+    code: "UNKNOWN",
+    message: "Vault config upsert failed without a Supabase error response.",
+    details: null,
+    hint: null,
+  };
+
   for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
     const { error } = await supabase.from("vault_configs").upsert(
       {
@@ -59,26 +75,47 @@ async function ensureVaultConfig(userId: string): Promise<boolean> {
       { onConflict: "user_id" }
     );
 
-    if (!error) return true;
+    if (!error) return { success: true };
+
+    lastError = {
+      code: error.code,
+      message: error.message,
+      details: error.details,
+      hint: error.hint,
+    };
 
     // Don't wait after the last attempt
     if (attempt < MAX_RETRIES - 1) await backoff(attempt);
   }
-  return false;
+  return { success: false, error: lastError };
 }
 
 /**
  * Checks if the vault_config row already exists for a user.
  * Uses `.maybeSingle()` so a missing row is not treated as a DB error.
  */
-async function vaultConfigExists(userId: string): Promise<boolean> {
+async function vaultConfigExists(
+  userId: string
+): Promise<{ exists: boolean; error: VaultConfigError | null }> {
   const { data, error } = await supabase
     .from("vault_configs")
     .select("user_id")
     .eq("user_id", userId)
     .maybeSingle();
 
-  return !error && data !== null;
+  if (error) {
+    return {
+      exists: false,
+      error: {
+        code: error.code,
+        message: error.message,
+        details: error.details,
+        hint: error.hint,
+      },
+    };
+  }
+
+  return { exists: data !== null, error: null };
 }
 
 // ─── Service ──────────────────────────────────────────────────────────────────
@@ -128,11 +165,12 @@ export const FicoAuthService = {
 
     // 2. Provision vault config with exponential-backoff retries
     const synced = await ensureVaultConfig(authData.user.id);
-    if (!synced) {
+    if (!synced.success) {
       // Non-fatal: sign-in self-healing will repair on next login.
       console.warn(
         `[FicoAuth] Vault config sync delayed for user ${authData.user.id}. ` +
-          "Self-healing will trigger on next sign-in."
+          "Self-healing will trigger on next sign-in.",
+        synced.error
       );
     }
 
@@ -168,20 +206,11 @@ export const FicoAuthService = {
     }
 
     // 2. Self-heal vault config if missing (parallel check + upsert)
-    const exists = await vaultConfigExists(data.user.id);
-    if (!exists) {
-      console.info(
-        `[FicoAuth] Re-initializing vault config for user ${data.user.id}`
-      );
-      const healed = await ensureVaultConfig(data.user.id);
-      if (!healed) {
-        // Still return the session — the missing config is a data-integrity
-        // issue, not an auth failure. Caller may decide to surface a warning.
-        console.error(
-          `[FicoAuth] Self-heal failed for user ${data.user.id}. ` +
-            "Investigate vault_configs table permissions / connectivity."
-        );
-      }
+    const configCheck = await vaultConfigExists(data.user.id);
+    if (!configCheck.error && !configCheck.exists) {
+      await ensureVaultConfig(data.user.id);
+      // Vault setup is best-effort here; a configuration problem must not
+      // produce a browser console error after an otherwise successful login.
     }
 
     return {

@@ -1,7 +1,10 @@
 "use client";
 import { motion } from "framer-motion";
+import type { ReactNode } from "react";
 
-export const Section = ({ id, title, subtitle, children }: any) => (
+type SectionProps = { id?: string; title: string; subtitle?: string; children: ReactNode };
+
+export const Section = ({ id, title, subtitle, children }: SectionProps) => (
   <section id={id} className="py-24 border-b border-slate-50 last:border-0 scroll-mt-32">
     <motion.div
       initial={{ opacity: 0, y: 30 }}

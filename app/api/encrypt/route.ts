@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/app/lib/server';
-
+type ECPoint = { x: bigint; y: bigint };
 // --- MATH KERNEL HELPERS ---
 function modInv(a: bigint, m: bigint) {
   let [old_r, r] = [a, m], [old_s, s] = [1n, 0n];
@@ -12,7 +12,12 @@ function modInv(a: bigint, m: bigint) {
   return ((old_s % m) + m) % m;
 }
 
-function pointAdd(P: any, Q: any, a: bigint, p: bigint) {
+function pointAdd(
+  P: ECPoint | null,
+  Q: ECPoint | null,
+  a: bigint,
+  p: bigint
+): ECPoint | null {
   if (!P) return Q; if (!Q) return P;
   if (P.x === Q.x && P.y === Q.y) {
     const lam = ((3n * P.x * P.x + a) % p * modInv(2n * P.y, p)) % p;
@@ -41,18 +46,28 @@ export async function POST(request: Request) {
 
     // 1. FIXED-COMB EXECUTION (w=4)
     // Precompute window table
-    const table = [null];
-    let current = G;
+    const table: (ECPoint | null)[] = [null];
+    let current: ECPoint | null = G;
     let adds = 0;
     for (let j = 1; j < 16; j++) {
+      if (!current) {
+        throw new Error('Invalid point during precomputation');
+      }
+
       table.push(current);
-      current = pointAdd(current, G, coeffA, prime);
+      const next = pointAdd(current, G, coeffA, prime);
+
+      if (!next) {
+        throw new Error('Point addition returned infinity');
+      }
+
+      current = next;
       adds++;
     }
 
     // Scalar Multiplication Loop
     const d = Math.ceil(scalar.toString(2).length / 4);
-    let R = null;
+    let R: ECPoint | null = null;
     let doubles = 0;
     for (let i = d - 1; i >= 0; i--) {
       if (R) { R = pointAdd(R, R, coeffA, prime); doubles++; } // Doubling step
@@ -86,7 +101,8 @@ export async function POST(request: Request) {
       stats: { adds, doubles, totalOps: adds + doubles, latency: latency.toFixed(4) }
     });
 
-  } catch (error: any) {
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : "Encryption request failed";
+    return NextResponse.json({ success: false, error: message }, { status: 500 });
   }
 }

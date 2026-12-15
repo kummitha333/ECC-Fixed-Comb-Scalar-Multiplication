@@ -1,7 +1,9 @@
 "use client";
 import { motion } from "framer-motion";
 
-export const RaceTrack = ({ label, value, color, maxValue }: any) => {
+type RaceTrackProps = { label: string; value: number; color: string; maxValue: number };
+
+export const RaceTrack = ({ label, value, color, maxValue }: RaceTrackProps) => {
   const percentage = (value / maxValue) * 100;
   
   return (

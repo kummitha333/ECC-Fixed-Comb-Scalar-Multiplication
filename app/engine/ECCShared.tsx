@@ -11,11 +11,53 @@ import {
   ChevronRight, Check, AlertCircle, AlertTriangle, HelpCircle,
   Download, Eye, EyeOff, FileUp, Shield, Database, Trash2
 } from "lucide-react";
+import type { ComponentType, CSSProperties, Dispatch, ReactNode, SetStateAction } from "react";
+
+export type ECCParams = { p: string; a: string; b: string; gx: string; gy: string };
+export type ECCHistoryEntry = { mode?: string; method?: string; ops?: number; latency?: number; success?: boolean; fileName?: string; fileType?: string; created_at?: string; id?: number };
+
+export type ECCSharedState = {
+  lastEnvelope: string;
+  setLastEnvelope: (value: string) => void;
+  lastParams: ECCParams | null;
+  setLastParams: Dispatch<SetStateAction<ECCParams | null>>;
+  lastKey: string | null;
+  setLastKey: Dispatch<SetStateAction<string | null>>;
+  addHistory: (entry: ECCHistoryEntry) => void;
+};
+
+export type ECPoint = { x: bigint; y: bigint } | null;
+type ECCTraceEntry = { step: number; op: string; opsTotal: number; [key: string]: string | number | undefined };
+type ScalarResult = {
+  point: ECPoint;
+  ops: { adds: number; doubles: number };
+  setupOps?: { adds: number; doubles: number };
+  onlineOps?: { adds: number; doubles: number };
+  trace: ECCTraceEntry[];
+};
+export type ECCMethodResult = {
+  name: string;
+  color: string;
+  time: number;
+  timeSamples?: number[];
+  ops: number;
+  adds: number;
+  doubles: number;
+  setupOps?: number;
+  onlineOps?: number;
+  batchSize?: number;
+  matches: boolean;
+  testVectors?: Array<{ scalarHex: string; qxHex: string | null; qyHex: string | null }>;
+  trace: ECCTraceEntry[];
+};
+type ECCValidation =
+  | { valid: false; issues: string[]; warnings: string[] }
+  | { valid: true; issues: string[]; warnings: string[]; p: bigint; a: bigint; b: bigint; G: { x: bigint; y: bigint }; k: bigint };
 
 // ═══════════════════════════════════════════════════════════════
 // ECC MATH ENGINE
 // ═══════════════════════════════════════════════════════════════
-export function modInv(a, m) {
+export function modInv(a: bigint, m: bigint): bigint {
   let [old_r, r] = [a, m], [old_s, s] = [1n, 0n];
   while (r !== 0n) {
     const q = old_r / r;
@@ -25,7 +67,7 @@ export function modInv(a, m) {
   return ((old_s % m) + m) % m;
 }
 
-export function pointAdd(P, Q, a, p) {
+export function pointAdd(P: ECPoint, Q: ECPoint, a: bigint, p: bigint): ECPoint {
   if (!P) return Q; if (!Q) return P;
   if (P.x === Q.x && P.y === Q.y) return pointDouble(P, a, p);
   if (P.x === Q.x) return null;
@@ -35,7 +77,7 @@ export function pointAdd(P, Q, a, p) {
   return { x, y };
 }
 
-export function pointDouble(P, a, p) {
+export function pointDouble(P: ECPoint, a: bigint, p: bigint): ECPoint {
   if (!P || P.y === 0n) return null;
   const lam = ((3n * P.x * P.x + a) % p * modInv(2n * P.y % p, p)) % p;
   const x = ((lam * lam - 2n * P.x) % p + p) % p;
@@ -43,152 +85,297 @@ export function pointDouble(P, a, p) {
   return { x, y };
 }
 
-export function scalarMulDoubleAdd(k, G, a, p) {
+export function scalarMulDoubleAdd(k: bigint, G: ECPoint, a: bigint, p: bigint): ScalarResult {
   const ops = { adds: 0, doubles: 0 };
-  const trace = [];
-  let R = null;
+  const trace: ECCTraceEntry[] = [];
   const bits = k.toString(2);
-  for (let i = 0; i < bits.length; i++) {
+  if (k <= 0n || !G) return { point: null, ops, trace };
+  let R: ECPoint = G;
+  for (let i = 1; i < bits.length; i++) {
     R = pointDouble(R, a, p); ops.doubles++;
-    trace.push({ step: i * 2, op: "double", bit: bits[i], opsTotal: ops.adds + ops.doubles });
+    trace.push({ step: ops.adds + ops.doubles, op: "double", bit: bits[i], opsTotal: ops.adds + ops.doubles });
     if (bits[i] === "1") {
       R = pointAdd(R, G, a, p); ops.adds++;
-      trace.push({ step: i * 2 + 1, op: "add", bit: bits[i], opsTotal: ops.adds + ops.doubles });
+      trace.push({ step: ops.adds + ops.doubles, op: "add", bit: bits[i], opsTotal: ops.adds + ops.doubles });
     }
   }
-  return { point: R, ops, trace };
+  return { point: R, ops, setupOps: { adds: 0, doubles: 0 }, onlineOps: ops, trace };
 }
 
-function toNAF(k) {
-  const naf = []; let kk = k;
-  while (kk > 0n) {
-    if (kk % 2n !== 0n) { const ki = 2n - (kk % 4n); naf.push(Number(ki)); kk -= ki; }
-    else naf.push(0);
-    kk >>= 1n;
-  }
-  return naf.reverse();
-}
-
-export function scalarMulBinaryNAF(k, G, a, p) {
+export function scalarMulBinary(k: bigint, G: ECPoint, a: bigint, p: bigint): ScalarResult {
   const ops = { adds: 0, doubles: 0 };
-  const trace = [];
-  const negG = G ? { x: G.x, y: (p - G.y) % p } : null;
-  let R = null;
-  const naf = toNAF(k);
-  for (let i = 0; i < naf.length; i++) {
-    R = pointDouble(R, a, p); ops.doubles++;
-    trace.push({ step: i * 2, op: "double", nafDigit: naf[i], opsTotal: ops.adds + ops.doubles });
-    if (naf[i] === 1) { R = pointAdd(R, G, a, p); ops.adds++; trace.push({ step: i * 2 + 1, op: "add+1", opsTotal: ops.adds + ops.doubles }); }
-    else if (naf[i] === -1) { R = pointAdd(R, negG, a, p); ops.adds++; trace.push({ step: i * 2 + 1, op: "add-1", opsTotal: ops.adds + ops.doubles }); }
+  const trace: ECCTraceEntry[] = [];
+  if (k <= 0n || !G) return { point: null, ops, trace };
+  let scalar = k;
+  let current: ECPoint = G;
+  let R: ECPoint = null;
+  let bitIndex = 0;
+  while (scalar > 0n) {
+    if ((scalar & 1n) !== 0n) {
+      const hadAccumulator = R !== null;
+      R = pointAdd(R, current, a, p);
+      if (hadAccumulator) ops.adds++;
+      trace.push({ step: ops.adds + ops.doubles, op: `add-bit${bitIndex}`, opsTotal: ops.adds + ops.doubles });
+    }
+    scalar >>= 1n;
+    if (scalar > 0n) {
+      current = pointDouble(current, a, p);
+      ops.doubles++;
+      trace.push({ step: ops.adds + ops.doubles, op: `double-bit${bitIndex}`, opsTotal: ops.adds + ops.doubles });
+    }
+    bitIndex++;
   }
-  return { point: R, ops, trace };
+  return { point: R, ops, setupOps: { adds: 0, doubles: 0 }, onlineOps: ops, trace };
 }
 
-export function scalarMulSlidingWindow(k, G, a, p, w = 4) {
-  const ops = { adds: 0, doubles: 0 };
-  const trace = [];
-  const precomp = { 1: G };
+type SlidingWindowTable = { points: Record<number, ECPoint>; setupOps: { adds: number; doubles: number } };
+
+function prepareSlidingWindow(G: ECPoint, a: bigint, p: bigint, w: number): SlidingWindowTable {
+  const setupOps = { adds: 0, doubles: 0 };
+  const points: Record<number, ECPoint> = { 1: G };
   const G2 = pointDouble(G, a, p);
-  for (let i = 3; i < (1 << w); i += 2) {
-    precomp[i] = pointAdd(precomp[i - 2], G2, a, p); ops.adds++;
-    trace.push({ step: ops.adds + ops.doubles, op: "precomp", opsTotal: ops.adds + ops.doubles });
+  if (G) setupOps.doubles++;
+  for (let value = 3; value < (1 << w); value += 2) {
+    points[value] = pointAdd(points[value - 2], G2, a, p);
+    setupOps.adds++;
   }
+  return { points, setupOps };
+}
+
+function scalarMulSlidingWindowPrepared(k: bigint, G: ECPoint, a: bigint, p: bigint, w: number, table: SlidingWindowTable): ScalarResult {
+  const onlineOps = { adds: 0, doubles: 0 };
+  const trace: ECCTraceEntry[] = [];
   const bits = k.toString(2);
-  let i = 0, R = null;
+  let i = 0;
+  let R: ECPoint = null;
   while (i < bits.length) {
     if (bits[i] === "0") {
-      R = pointDouble(R, a, p); ops.doubles++;
-      trace.push({ step: ops.adds + ops.doubles, op: "double", opsTotal: ops.adds + ops.doubles }); i++;
+      R = pointDouble(R, a, p);
+      if (R) onlineOps.doubles++;
+      trace.push({ step: onlineOps.adds + onlineOps.doubles, op: "double", opsTotal: onlineOps.adds + onlineOps.doubles }); i++;
     } else {
       let len = Math.min(w, bits.length - i);
       let window = bits.slice(i, i + len);
       while (window[window.length - 1] === "0") { window = window.slice(0, -1); len--; }
       const val = parseInt(window, 2);
-      for (let j = 0; j < len; j++) { R = pointDouble(R, a, p); ops.doubles++; }
-      R = pointAdd(R, precomp[val] || G, a, p); ops.adds++;
-      trace.push({ step: ops.adds + ops.doubles, op: `window[${val}]`, opsTotal: ops.adds + ops.doubles });
+      if (R) {
+        for (let j = 0; j < len; j++) { R = pointDouble(R, a, p); onlineOps.doubles++; }
+        R = pointAdd(R, table.points[val] || G, a, p); onlineOps.adds++;
+      } else {
+        R = table.points[val] || G;
+      }
+      trace.push({ step: onlineOps.adds + onlineOps.doubles, op: `window[${val}]`, opsTotal: onlineOps.adds + onlineOps.doubles });
       i += len;
     }
   }
-  return { point: R, ops, trace };
+  const setupOps = table.setupOps;
+  return {
+    point: R,
+    ops: { adds: setupOps.adds + onlineOps.adds, doubles: setupOps.doubles + onlineOps.doubles },
+    setupOps,
+    onlineOps,
+    trace,
+  };
 }
 
-export function scalarMulFixedCombo(k, G, a, p, w = 4) {
-  const ops = { adds: 0, doubles: 0 };
-  const trace = [];
-  const bitLen = k.toString(2).length;
-  const d = Math.ceil(bitLen / w);
-  const table = [null]; let cur = G;
-  for (let j = 1; j < (1 << w); j++) {
-    table.push(cur);
-    if (j < (1 << w) - 1) { cur = pointAdd(cur, G, a, p); ops.adds++; }
-    trace.push({ step: ops.adds + ops.doubles, op: `precomp[${j}]`, opsTotal: ops.adds + ops.doubles });
-  }
-  let R = null;
-
-for (let i = d - 1; i >= 0; i--) {
-
-  // Perform w doublings for each w-bit chunk
-  for (let j = 0; j < w; j++) {
-    R = pointDouble(R, a, p);
-    ops.doubles++;
-  }
-
-  const idx = Number(
-    (k >> BigInt(i * w)) & BigInt((1 << w) - 1)
-  );
-
-  trace.push({
-    step: ops.adds + ops.doubles,
-    op: `double@chunk${i}`,
-    idx,
-    opsTotal: ops.adds + ops.doubles
-  });
-
-  if (idx > 0 && table[idx]) {
-    R = pointAdd(R, table[idx], a, p);
-    ops.adds++;
-
-    trace.push({
-      step: ops.adds + ops.doubles,
-      op: `add[${idx}]@chunk${i}`,
-      opsTotal: ops.adds + ops.doubles
-    });
-  }
+export function scalarMulSlidingWindow(k: bigint, G: ECPoint, a: bigint, p: bigint, w = 4): ScalarResult {
+  const table = prepareSlidingWindow(G, a, p, w);
+  return scalarMulSlidingWindowPrepared(k, G, a, p, w, table);
 }
 
-return { point: R, ops, trace };
-}
+type FixedComboTable = { width: number; columns: number; points: ECPoint[]; setupOps: { adds: number; doubles: number } };
 
-export function runAllMethods(k, G, a, p) {
-  const RUNS = 3;
-  const methods = [
-    { name: "Fixed-Combo",    color: "#0F766E", fn: () => scalarMulFixedCombo(k, G, a, p) },
-    { name: "Double & Add",   color: "#7C3AED", fn: () => scalarMulDoubleAdd(k, G, a, p) },
-    { name: "Binary NAF",     color: "#EA580C", fn: () => scalarMulBinaryNAF(k, G, a, p) },
-    { name: "Sliding Window", color: "#1D4ED8", fn: () => scalarMulSlidingWindow(k, G, a, p) },
-  ];
-  const ref = scalarMulFixedCombo(k, G, a, p);
-  return methods.map(({ name, color, fn }) => {
-    let totalTime = 0, result;
-    for (let i = 0; i < RUNS; i++) {
-      const t0 = performance.now();
-      result = fn();
-      totalTime += performance.now() - t0;
+function prepareFixedCombo(G: ECPoint, a: bigint, p: bigint, bitLen: number, w: number): FixedComboTable {
+  const setupOps = { adds: 0, doubles: 0 };
+  const d = Math.ceil(Math.max(1, bitLen) / w);
+  const powers: ECPoint[] = [];
+
+  // Fixed-base comb columns use G, 2^d G, 2^(2d) G, ... .
+  let power = G;
+  for (let row = 0; row < w; row++) {
+    powers.push(power);
+    if (row < w - 1) {
+      for (let step = 0; step < d; step++) {
+        power = pointDouble(power, a, p);
+        setupOps.doubles++;
+      }
     }
-    const avgTime = totalTime / RUNS;
-    const { adds, doubles } = result.ops;
-    const matches = ref.point && result.point
-      ? ref.point.x === result.point.x && ref.point.y === result.point.y
-      : !ref.point && !result.point;
-    return { name, color, time: parseFloat(avgTime.toFixed(4)), ops: adds + doubles, adds, doubles, matches, trace: result.trace };
+  }
+
+  // Precompute every subset sum addressed by one comb column.
+  const table: ECPoint[] = Array(1 << w).fill(null);
+  for (let mask = 1; mask < (1 << w); mask++) {
+    const bit = 31 - Math.clz32(mask & -mask);
+    const rest = mask & (mask - 1);
+    if (rest === 0) {
+      table[mask] = powers[bit];
+    } else {
+      table[mask] = pointAdd(table[rest], powers[bit], a, p);
+      setupOps.adds++;
+    }
+  }
+  return { width: w, columns: d, points: table, setupOps };
+}
+
+function scalarMulFixedComboPrepared(k: bigint, a: bigint, p: bigint, table: FixedComboTable): ScalarResult {
+  const { width: w, columns: d } = table;
+  const setupOps = table.setupOps;
+  const onlineOps = { adds: 0, doubles: 0 };
+  const trace: ECCTraceEntry[] = [];
+  let R: ECPoint = null;
+  for (let column = d - 1; column >= 0; column--) {
+    if (column !== d - 1) {
+      R = pointDouble(R, a, p);
+      onlineOps.doubles++;
+    }
+    let mask = 0;
+    for (let row = 0; row < w; row++) {
+      if (((k >> BigInt(row * d + column)) & 1n) !== 0n) mask |= 1 << row;
+    }
+    if (mask !== 0) {
+      const hadAccumulator = R !== null;
+      R = pointAdd(R, table.points[mask], a, p);
+      if (hadAccumulator) onlineOps.adds++;
+    }
+    trace.push({ step: setupOps.adds + setupOps.doubles + onlineOps.adds + onlineOps.doubles, op: `comb-column[${mask}]`, opsTotal: setupOps.adds + setupOps.doubles + onlineOps.adds + onlineOps.doubles });
+  }
+
+  const ops = {
+    adds: setupOps.adds + onlineOps.adds,
+    doubles: setupOps.doubles + onlineOps.doubles,
+  };
+  return { point: R, ops, setupOps, onlineOps, trace };
+}
+
+export function scalarMulFixedCombo(k: bigint, G: ECPoint, a: bigint, p: bigint, w = 4): ScalarResult {
+  const table = prepareFixedCombo(G, a, p, k.toString(2).length, w);
+  return scalarMulFixedComboPrepared(k, a, p, table);
+}
+
+export function runAllMethods(k: bigint, G: ECPoint, a: bigint, p: bigint, requestedBatchSize = 1): ECCMethodResult[] {
+  const RUNS = 3;
+  const BATCH_SIZE = Math.max(1, Math.min(64, Math.floor(requestedBatchSize)));
+  const scalars = Array.from({ length: BATCH_SIZE }, (_, i) => k + BigInt(i));
+  const referencePoints = scalars.map(value => scalarMulDoubleAdd(value, G, a, p).point);
+  const maxBitLength = Math.max(...scalars.map(value => value.toString(2).length));
+  const testVectors = scalars.map((scalar, index) => ({
+    scalarHex: `0x${scalar.toString(16)}`,
+    qxHex: referencePoints[index]?.x.toString(16) ?? null,
+    qyHex: referencePoints[index]?.y.toString(16) ?? null,
+  }));
+  const methods = [
+    { name: "Fixed-Combo", color: "#0F766E", run: (values: bigint[]) => {
+      const table = prepareFixedCombo(G, a, p, maxBitLength, 4);
+      const online = { adds: 0, doubles: 0 };
+      let last: ScalarResult | undefined;
+      for (const value of values) {
+        last = scalarMulFixedComboPrepared(value, a, p, table);
+        online.adds += last.onlineOps?.adds ?? 0;
+        online.doubles += last.onlineOps?.doubles ?? 0;
+      }
+      if (!last) throw new Error("Fixed-Combo batch was empty");
+      return { point: last.point, setup: table.setupOps, online, total: { adds: table.setupOps.adds + online.adds, doubles: table.setupOps.doubles + online.doubles }, trace: last.trace };
+    } },
+    { name: "Double & Add", color: "#7C3AED", run: (values: bigint[]) => {
+      const online = { adds: 0, doubles: 0 }; let last: ScalarResult | undefined;
+      for (const value of values) { last = scalarMulDoubleAdd(value, G, a, p); online.adds += last.ops.adds; online.doubles += last.ops.doubles; }
+      if (!last) throw new Error("Double & Add batch was empty");
+      return { point: last.point, setup: { adds: 0, doubles: 0 }, online, total: online, trace: last.trace };
+    } },
+    { name: "Binary Method", color: "#EA580C", run: (values: bigint[]) => {
+      const online = { adds: 0, doubles: 0 }; let last: ScalarResult | undefined;
+      for (const value of values) { last = scalarMulBinary(value, G, a, p); online.adds += last.ops.adds; online.doubles += last.ops.doubles; }
+      if (!last) throw new Error("Binary Method batch was empty");
+      return { point: last.point, setup: { adds: 0, doubles: 0 }, online, total: online, trace: last.trace };
+    } },
+    { name: "Sliding Window", color: "#1D4ED8", run: (values: bigint[]) => {
+      const table = prepareSlidingWindow(G, a, p, 4);
+      const online = { adds: 0, doubles: 0 }; let last: ScalarResult | undefined;
+      for (const value of values) {
+        last = scalarMulSlidingWindowPrepared(value, G, a, p, 4, table);
+        online.adds += last.onlineOps?.adds ?? 0;
+        online.doubles += last.onlineOps?.doubles ?? 0;
+      }
+      if (!last) throw new Error("Sliding Window batch was empty");
+      return { point: last.point, setup: table.setupOps, online, total: { adds: table.setupOps.adds + online.adds, doubles: table.setupOps.doubles + online.doubles }, trace: last.trace };
+    } },
+  ];
+
+  return methods.map(({ name, color, run }) => {
+    let totalTime = 0;
+    let aggregate: ReturnType<typeof run> | undefined;
+    const timeSamples: number[] = [];
+    // Run one untimed batch first so JIT compilation is less likely to dominate the sample.
+    run(scalars);
+    for (let i = 0; i < RUNS; i++) {
+      const start = performance.now();
+      const result = run(scalars);
+      const batchMs = performance.now() - start;
+      totalTime += batchMs;
+      timeSamples.push(parseFloat((batchMs / BATCH_SIZE).toFixed(4)));
+      aggregate = result;
+    }
+    if (!aggregate) throw new Error("ECC benchmark did not produce a result");
+    // Verify all batch outputs independently from the timing measurements.
+    const verificationCombo = name === "Fixed-Combo" ? prepareFixedCombo(G, a, p, maxBitLength, 4) : null;
+    const verificationWindow = name === "Sliding Window" ? prepareSlidingWindow(G, a, p, 4) : null;
+    const verified = scalars.every((value, index) => {
+      let point: ECPoint;
+      if (verificationCombo) point = scalarMulFixedComboPrepared(value, a, p, verificationCombo).point;
+      else if (name === "Double & Add") point = scalarMulDoubleAdd(value, G, a, p).point;
+      else if (name === "Binary Method") point = scalarMulBinary(value, G, a, p).point;
+      else if (verificationWindow) point = scalarMulSlidingWindowPrepared(value, G, a, p, 4, verificationWindow).point;
+      else return false;
+      const reference = referencePoints[index];
+      return reference === null ? point === null : point !== null && reference.x === point.x && reference.y === point.y;
+    });
+    const setupOps = aggregate.setup.adds + aggregate.setup.doubles;
+    const onlineOps = aggregate.online.adds + aggregate.online.doubles;
+    const totalOps = aggregate.total.adds + aggregate.total.doubles;
+    return {
+      name,
+      color,
+      time: parseFloat((totalTime / (RUNS * BATCH_SIZE)).toFixed(4)),
+      timeSamples,
+      ops: totalOps,
+      adds: aggregate.total.adds,
+      doubles: aggregate.total.doubles,
+      setupOps,
+      onlineOps,
+      batchSize: BATCH_SIZE,
+      matches: verified,
+      testVectors,
+      trace: aggregate.trace,
+    };
   });
+}
+
+export const RESEARCH_BENCHMARK_CONFIG = {
+  curve: "secp256k1",
+  p: "0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f",
+  a: "0x0",
+  b: "0x7",
+  gx: "0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+  gy: "0x483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+  scalarSeed: "0x800000000000000000000000000000000123456789abcdef0123456789abcdef",
+  width: 4,
+} as const;
+
+/** Reproducible 256-bit fixed-base benchmark using the published secp256k1 domain parameters. */
+export function runFixedBaseResearchBenchmark(batchSize = 16): ECCMethodResult[] {
+  const p = BigInt(RESEARCH_BENCHMARK_CONFIG.p);
+  const G: ECPoint = {
+    x: BigInt(RESEARCH_BENCHMARK_CONFIG.gx),
+    y: BigInt(RESEARCH_BENCHMARK_CONFIG.gy),
+  };
+  const reproducibleSeed = BigInt(RESEARCH_BENCHMARK_CONFIG.scalarSeed);
+  return runAllMethods(reproducibleSeed, G, 0n, p, batchSize);
 }
 
 // ═══════════════════════════════════════════════════════════════
 // CRYPTO ENGINE
 // ═══════════════════════════════════════════════════════════════
-export function deriveKeyStream(sharedX, length) {
+export function deriveKeyStream(sharedX: bigint, length: number): Uint8Array {
   const seed = Number(sharedX % BigInt(Number.MAX_SAFE_INTEGER));
   const stream = new Uint8Array(length);
   let state = (seed ^ 0xDEADBEEF) >>> 0;
@@ -201,7 +388,7 @@ export function deriveKeyStream(sharedX, length) {
   return stream;
 }
 
-export function encryptBytes(bytes, sharedX, fileType, fileName) {
+export function encryptBytes(bytes: Uint8Array, sharedX: bigint, fileType: string, fileName: string): string {
   const ks = deriveKeyStream(sharedX, bytes.length);
   const cipher = new Uint8Array(bytes.length);
   for (let i = 0; i < bytes.length; i++) cipher[i] = bytes[i] ^ ks[i];
@@ -211,7 +398,7 @@ export function encryptBytes(bytes, sharedX, fileType, fileName) {
   return `${headerB64}.${cipherB64}`;
 }
 
-export function decryptEnvelope(envelope, sharedX) {
+export function decryptEnvelope(envelope: string, sharedX: bigint): { bytes: Uint8Array; fileType: string; fileName: string } {
   const dot = envelope.indexOf(".");
   if (dot === -1) throw new Error("Malformed ciphertext: missing header separator");
   const headerB64 = envelope.slice(0, dot);
@@ -226,12 +413,12 @@ export function decryptEnvelope(envelope, sharedX) {
   return { bytes: plain, fileType: header.fileType, fileName: header.fileName };
 }
 
-export function toHex(n, pad = 64) { return "0x" + n.toString(16).padStart(pad, "0"); }
+export function toHex(n: bigint, pad = 64): string { return "0x" + n.toString(16).padStart(pad, "0"); }
 
 // ═══════════════════════════════════════════════════════════════
 // VALIDATION
 // ═══════════════════════════════════════════════════════════════
-function modPow(base, exp, mod) {
+function modPow(base: bigint, exp: bigint, mod: bigint): bigint {
   let result = 1n; base %= mod;
   while (exp > 0n) {
     if (exp % 2n === 1n) result = result * base % mod;
@@ -239,7 +426,7 @@ function modPow(base, exp, mod) {
   }
   return result;
 }
-function millerRabin(n) {
+function millerRabin(n: bigint): boolean {
   if (n < 2n) return false;
   if (n === 2n || n === 3n) return true;
   if (n % 2n === 0n) return false;
@@ -255,13 +442,13 @@ function millerRabin(n) {
   }
   return true;
 }
-function pointOnCurve(x, y, a, b, p) {
+function pointOnCurve(x: bigint, y: bigint, a: bigint, b: bigint, p: bigint): boolean {
   const lhs = (y * y) % p;
   const rhs = (((x * x * x) % p + a * x % p) % p + b + 2n * p) % p;
   return lhs === rhs;
 }
-export function validateECCParams(params, privateKey) {
-  const issues = [], warnings = [];
+export function validateECCParams(params: ECCParams, privateKey: string): ECCValidation {
+  const issues: string[] = []; const warnings: string[] = [];
   let p, a, b, gx, gy, k;
   try {
     p = BigInt(params.p); a = BigInt(params.a); b = BigInt(params.b);
@@ -279,7 +466,8 @@ export function validateECCParams(params, privateKey) {
   if (k >= p) warnings.push("k ≥ p — will work but k should typically be in [1, n-1]");
   if (p < 100n) warnings.push("Very small prime — suitable for learning only, not cryptographically secure");
   else if (p < 2n ** 128n) warnings.push("Prime < 128-bit — academic use only; production needs 256+ bit primes");
-  return { valid: issues.length === 0, issues, warnings, p, a, b, G: { x: gx, y: gy }, k };
+  if (issues.length > 0) return { valid: false, issues, warnings };
+  return { valid: true, issues, warnings, p, a, b, G: { x: gx, y: gy }, k };
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -292,7 +480,7 @@ export const C = {
   green: "#059669", orange: "#EA580C", purple: "#7C3AED", red: "#DC2626", yellow: "#D97706",
 };
 
-export const modeTokens = (mode) => mode === "enc"
+export const modeTokens = (mode: "enc" | "dec") => mode === "enc"
   ? { pri: C.encPri, soft: C.encLight, pale: C.encPale, border: C.encBorder, accent: C.encMid, bg: "#F0F5FF" }
   : { pri: C.decPri, soft: C.decLight, pale: C.decPale, border: C.decBorder, accent: C.decMid, bg: "#F0FDF9" };
 
@@ -304,7 +492,7 @@ export const TT = {
 // ═══════════════════════════════════════════════════════════════
 // GLOBAL STYLES FACTORY
 // ═══════════════════════════════════════════════════════════════
-export const getStyles = (mode) => {
+export const getStyles = (mode: "enc" | "dec") => {
   const t = modeTokens(mode);
   return `
     @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;400;500;600;700&family=Syne+Mono&family=Instrument+Serif:ital@0;1&display=swap');
@@ -373,28 +561,30 @@ export const getStyles = (mode) => {
 // ═══════════════════════════════════════════════════════════════
 // PRIMITIVE ATOMS
 // ═══════════════════════════════════════════════════════════════
-export function Card({ children, style, alt, dark }) {
+export function Card({ children, style, alt = false, dark = false }: { children: ReactNode; style?: CSSProperties; alt?: boolean; dark?: boolean }) {
   return <div className={dark ? "card-dark" : alt ? "card-alt" : "card"} style={style}>{children}</div>;
 }
-export function Label({ children }) { return <span className="label">{children}</span>; }
-export function Badge({ type = "primary", children }) { return <span className={`badge badge-${type}`}>{children}</span>; }
+export function Label({ children }: { children: ReactNode }) { return <span className="label">{children}</span>; }
+export function Badge({ type = "primary", children }: { type?: string; children: ReactNode }) { return <span className={`badge badge-${type}`}>{children}</span>; }
 export function Divider() { return <div className="divider" />; }
 
 // ── AnimatedNumber: smoothly transitions between values ──────
-function AnimatedNumber({ value, style }) {
+function AnimatedNumber({ value, style }: { value: number | string; style?: CSSProperties }) {
   const [display, setDisplay] = useState(value);
   const [flash, setFlash] = useState(false);
   const prev = useRef(value);
 
   useEffect(() => {
     if (prev.current !== value) {
-      setFlash(true);
-      const timer = setTimeout(() => {
-        setDisplay(value);
-        setFlash(false);
-      }, 50);
+      const flashTimer = setTimeout(() => setFlash(true), 0);
+      const displayTimer = setTimeout(() => setDisplay(value), 50);
+      const resetTimer = setTimeout(() => setFlash(false), 350);
       prev.current = value;
-      return () => clearTimeout(timer);
+      return () => {
+        clearTimeout(flashTimer);
+        clearTimeout(displayTimer);
+        clearTimeout(resetTimer);
+      };
     }
   }, [value]);
 
@@ -413,7 +603,7 @@ function AnimatedNumber({ value, style }) {
   );
 }
 
-export function StatPill({ label, value, color }) {
+export function StatPill({ label, value, color }: { label: string; value: number | string; color: string }) {
   return (
     <div className="stat-pill" style={{ background: color + "11", border: `1.5px solid ${color}33` }}>
       <AnimatedNumber
@@ -425,7 +615,7 @@ export function StatPill({ label, value, color }) {
   );
 }
 
-export function SectionTitle({ title, sub }) {
+export function SectionTitle({ title, sub }: { title: string; sub?: string }) {
   return (
     <div style={{ marginBottom: 26 }}>
       <h2 style={{ fontFamily: "'Instrument Serif',serif", fontWeight: 400, fontStyle: "italic", fontSize: 32, color: C.text, letterSpacing: -0.5, lineHeight: 1.1 }}>{title}</h2>
@@ -437,7 +627,7 @@ export function SectionTitle({ title, sub }) {
 // ═══════════════════════════════════════════════════════════════
 // STEP NAV
 // ═══════════════════════════════════════════════════════════════
-export function StepNav({ steps, icons: Icons, currentStep, onBack }) {
+export function StepNav({ steps, icons: Icons, currentStep, onBack }: { steps: string[]; icons: ComponentType<{ size?: number }>[]; currentStep: number; onBack: (step: number) => void }) {
   return (
     <nav style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 30 }}>
       {steps.map((s, i) => {
@@ -459,7 +649,7 @@ export function StepNav({ steps, icons: Icons, currentStep, onBack }) {
 // ═══════════════════════════════════════════════════════════════
 // VALIDATION MESSAGES
 // ═══════════════════════════════════════════════════════════════
-export function ValidationMessages({ issues, warnings }) {
+export function ValidationMessages({ issues, warnings }: { issues: string[]; warnings: string[] }) {
   return (
     <>
       {issues.length > 0 && (
@@ -487,7 +677,7 @@ export function ValidationMessages({ issues, warnings }) {
 // ═══════════════════════════════════════════════════════════════
 // PARAM GUIDE PANEL
 // ═══════════════════════════════════════════════════════════════
-export function ParamGuide({ mode }) {
+export function ParamGuide({ mode }: { mode: "enc" | "dec" }) {
   const [open, setOpen] = useState(false);
   const t = modeTokens(mode);
   const ENTRIES = [
@@ -532,7 +722,7 @@ export function ParamGuide({ mode }) {
 // ═══════════════════════════════════════════════════════════════
 // ECC PARAMS PANEL
 // ═══════════════════════════════════════════════════════════════
-export function EccParamsPanel({ params, setParams, privateKey, setPrivateKey, validation, showKey, setShowKey, mode }) {
+export function EccParamsPanel({ params, setParams, privateKey, setPrivateKey, validation, showKey, setShowKey, mode }: { params: ECCParams; setParams: Dispatch<SetStateAction<ECCParams>>; privateKey: string; setPrivateKey: (key: string) => void; validation: ECCValidation; showKey: boolean; setShowKey: Dispatch<SetStateAction<boolean>>; mode: "enc" | "dec" }) {
   const t = modeTokens(mode);
   return (
     <Card>
@@ -550,7 +740,7 @@ export function EccParamsPanel({ params, setParams, privateKey, setPrivateKey, v
         ].map(({ k, label, hint }) => (
           <div key={k} className="param-row">
             <Label>{label}</Label>
-            <input className="field mono" value={params[k]}
+            <input className="field mono" value={params[k as keyof ECCParams]}
               onChange={e => setParams(prev => ({ ...prev, [k]: e.target.value }))}
               placeholder={hint} style={{ fontSize: 11 }} />
             <div style={{ fontSize: 9.5, color: C.light }}>{hint}</div>
@@ -583,16 +773,14 @@ export function EccParamsPanel({ params, setParams, privateKey, setPrivateKey, v
 // ═══════════════════════════════════════════════════════════════
 // PUBLIC KEY CARD — download (encrypt) / upload (decrypt)
 // ═══════════════════════════════════════════════════════════════
-export function PublicKeyCard({ point, privateKey, mode, onKeyLoaded }) {
+export function PublicKeyCard({ point, privateKey, mode, onKeyLoaded }: { point: ECPoint; privateKey: string; mode: "enc" | "dec"; onKeyLoaded?: (key: { Qx: string; Qx_hex?: string }) => void }) {
   const [shown, setShown] = useState(false);
-  const keyFileRef = useRef();
-  const t = modeTokens(mode);
+  const keyFileRef = useRef<HTMLInputElement>(null);
 
   const publicKeyObj = point ? {
     type: "ECC-PUBLIC-KEY",
     Qx: point.x.toString(), Qy: point.y.toString(),
     Qx_hex: toHex(point.x), Qy_hex: toHex(point.y),
-    k_hint: `k = ${privateKey} (KEEP SECRET — demo only)`,
     created: new Date().toISOString(),
     note: "Demonstration key — not for production use",
   } : null;
@@ -605,11 +793,11 @@ export function PublicKeyCard({ point, privateKey, mode, onKeyLoaded }) {
     URL.revokeObjectURL(url);
   };
 
-  const handleKeyUpload = (e) => {
-    const file = e.target.files[0]; if (!file) return;
+  const handleKeyUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]; if (!file) return;
     const reader = new FileReader();
     reader.onload = (ev) => {
-      try { const parsed = JSON.parse(ev.target.result); if (parsed.Qx && onKeyLoaded) onKeyLoaded(parsed); }
+      try { const parsed = JSON.parse(String(ev.target?.result ?? "")); if (parsed.Qx && onKeyLoaded) onKeyLoaded(parsed); }
       catch { alert("Invalid public key file"); }
     };
     reader.readAsText(file);
@@ -664,7 +852,7 @@ export function PublicKeyCard({ point, privateKey, mode, onKeyLoaded }) {
 // ═══════════════════════════════════════════════════════════════
 // KEY HERO CARD
 // ═══════════════════════════════════════════════════════════════
-export function KeyHeroCard({ point, privateKey, mode }) {
+export function KeyHeroCard({ point, privateKey, mode }: { point: NonNullable<ECPoint>; privateKey: string; mode: "enc" | "dec" }) {
   const t = modeTokens(mode);
   const label = mode === "enc" ? "Shared Secret Key — Q.x" : "Recovered Shared Key — Q.x";
   return (
@@ -688,7 +876,7 @@ export function KeyHeroCard({ point, privateKey, mode }) {
 // OPERATION STATS CARD — FIXED: uses actual result ops/time,
 // derives bit length from validation.k (BigInt), not privateKey string
 // ═══════════════════════════════════════════════════════════════
-export function OperationStatsCard({ ops, encTime, privateKey, mode, resultKey }) {
+export function OperationStatsCard({ ops, encTime, privateKey, mode, resultKey }: { ops: { adds: number; doubles: number }; encTime: number; privateKey: string; mode: "enc" | "dec"; resultKey: number }) {
   const t = modeTokens(mode);
   const label = mode === "enc" ? "from this encryption" : "from this decryption";
 
@@ -748,7 +936,7 @@ export function OperationStatsCard({ ops, encTime, privateKey, mode, resultKey }
 // ═══════════════════════════════════════════════════════════════
 // SESSION HISTORY PANEL
 // ═══════════════════════════════════════════════════════════════
-export function HistoryPanel({ history, onClear }) {
+export function HistoryPanel({ history, onClear }: { history: ECCHistoryEntry[]; onClear: () => void }) {
   const [open, setOpen] = useState(false);
   if (!history.length) return null;
   return (
@@ -770,13 +958,13 @@ export function HistoryPanel({ history, onClear }) {
               {history.map((h, i) => (
                 <div key={i} style={{ background: "#fff", border: "1.5px solid #e2e8f0", borderRadius: 10, padding: "10px 12px" }}>
                   <div style={{ display: "flex", gap: 5, marginBottom: 4, flexWrap: "wrap" }}>
-                    <Badge type={h.mode === "encrypt" ? "primary" : "green"}>{h.mode === "encrypt" ? "🔒" : "🔓"} {h.mode}</Badge>
-                    <Badge type="primary">{h.method}</Badge>
+                    <Badge type={h.mode === "encrypt" ? "primary" : "green"}>{h.mode === "encrypt" ? "🔒" : "🔓"} {String(h.mode ?? "")}</Badge>
+                    <Badge type="primary">{String(h.method ?? "")}</Badge>
                     {h.success === false && <Badge type="red">Failed</Badge>}
-                    {h.fileType && <Badge type="orange">{h.fileType}</Badge>}
+                    {h.fileType && <Badge type="orange">{String(h.fileType)}</Badge>}
                   </div>
-                  <div style={{ fontSize: 9, color: C.light }}>{h.ops} ops · {h.latency?.toFixed(2)}ms</div>
-                  {h.fileName && <div style={{ fontSize: 9, color: C.light }}>📄 {h.fileName}</div>}
+                  <div style={{ fontSize: 9, color: C.light }}>{String(h.ops ?? "")} ops · {typeof h.latency === "number" ? h.latency.toFixed(2) : "—"}ms</div>
+                  {h.fileName && <div style={{ fontSize: 9, color: C.light }}>📄 {String(h.fileName)}</div>}
                 </div>
               ))}
             </div>
@@ -790,9 +978,13 @@ export function HistoryPanel({ history, onClear }) {
 // ═══════════════════════════════════════════════════════════════
 // COMPARISON TABLE
 // ═══════════════════════════════════════════════════════════════
-export function ComparisonTable({ results }) {
+export function ComparisonTable({ results }: { results: ECCMethodResult[] }) {
   if (!results) return null;
-  const baseline = results[0];
+  const baseline = results.find(result => result.name === "Fixed-Combo") ?? results[0];
+  const minimumOps = Math.min(...results.map(result => result.ops));
+  const fewestMethods = results.filter(result => result.ops === minimumOps);
+  const fewestOps = fewestMethods[0];
+  const fewestOpsLabel = fewestMethods.map(result => result.name).join(" & ");
   const worst = Math.max(...results.map(r => r.ops));
   const allAgree = results.every(r => r.matches);
   const radarData = [
@@ -804,23 +996,26 @@ export function ComparisonTable({ results }) {
   return (
     <div className="slide-up">
       {allAgree
-        ? <div className="ok-box" style={{ marginBottom: 16, display: "flex", gap: 10, alignItems: "center" }}><Check size={14} color={C.green} /><span style={{ fontSize: 11, color: C.green, fontWeight: 600 }}>All 4 methods compute the identical public key Q — results verified ✓</span></div>
+        ? <div className="ok-box" style={{ marginBottom: 16, display: "flex", gap: 10, alignItems: "center" }}><Check size={14} color={C.green} /><span style={{ fontSize: 11, color: C.green, fontWeight: 600 }}>All methods match the Double-and-Add reference for every scalar in this batch ✓</span></div>
         : <div className="err-box" style={{ marginBottom: 16 }}><span style={{ fontSize: 11, color: C.red }}>⚠ Point mismatch detected — check parameter validity</span></div>
       }
       <Card alt style={{ padding: "20px 26px", marginBottom: 18, display: "flex", alignItems: "center", gap: 18, position: "relative", overflow: "hidden" }}>
-        <div style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: 4, background: baseline.color, borderRadius: "16px 0 0 16px" }} />
-        <Shield size={32} color={baseline.color} />
+        <div style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: 4, background: fewestOps.color, borderRadius: "16px 0 0 16px" }} />
+        <Shield size={32} color={fewestOps.color} />
         <div style={{ flex: 1 }}>
-          <div style={{ fontSize: 9, color: baseline.color, letterSpacing: ".2em", fontWeight: 700, marginBottom: 4, textTransform: "uppercase" }}>Winner — Fixed-Combo (baseline 1.00×)</div>
-          <div style={{ fontFamily: "'Instrument Serif',serif", fontStyle: "italic", fontSize: 22, color: C.text }}>{baseline.ops} total ops · {baseline.adds} adds · {baseline.doubles} doubles</div>
-          <div style={{ fontSize: 11, color: C.mid, marginTop: 4 }}>Averaged over 3 runs · {baseline.time.toFixed(4)} ms avg · {((1 - baseline.ops / worst) * 100).toFixed(1)}% fewer ops than worst</div>
+          <div style={{ fontSize: 9, color: fewestOps.color, letterSpacing: ".2em", fontWeight: 700, marginBottom: 4, textTransform: "uppercase" }}>Lowest aggregate point-op count — {fewestOpsLabel}{fewestMethods.length > 1 ? " (tie)" : ""} · Fixed-Combo baseline 1.00×</div>
+          <div style={{ fontFamily: "'Instrument Serif',serif", fontStyle: "italic", fontSize: 22, color: C.text }}>{fewestOps.ops} ops across {fewestOps.batchSize ?? 1} scalar multiplications · {fewestOps.adds} adds · {fewestOps.doubles} doubles</div>
+          <div style={{ fontSize: 11, color: C.mid, marginTop: 4 }}>1 warm-up + 3 measured batches · {fewestOps.time.toFixed(4)} ms per multiplication · {((1 - fewestOps.ops / worst) * 100).toFixed(1)}% fewer aggregate ops than the highest-count method. Precomputation is built once per batch and included in totals.</div>
         </div>
-        <span className="badge-winner"><Check size={9} /> Fixed-Combo</span>
+        <span className="badge-winner"><Check size={9} /> {fewestMethods.length > 1 ? `${fewestMethods.length}-way tie` : fewestOps.name}</span>
       </Card>
+      <div className="ok-box" style={{ marginBottom: 16, fontSize: 10 }}>
+        Fixed-base benchmark: each batch reuses the same generator point G for {results[0]?.batchSize ?? 1} different scalars. Lookup-table setup for each method is charged once per batch; all methods are checked against Double-and-Add for every scalar. This measures repeated fixed-base operation cost, not one-off multiplication or constant-time security.
+      </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 12, marginBottom: 18 }}>
-        {results.map((r, i) => {
+        {results.map(r => {
           const ratio = r.ops / baseline.ops;
-          const isBase = i === 0;
+          const isBase = r.name === baseline.name;
           return (
             <Card key={r.name} style={{ padding: 18, borderColor: isBase ? r.color : undefined, background: isBase ? r.color + "08" : undefined }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
@@ -828,7 +1023,7 @@ export function ComparisonTable({ results }) {
                 <div style={{ display: "flex", gap: 4 }}>{isBase && <span style={{ fontSize: 14 }}>★</span>}{r.matches ? <Badge type="green">✓</Badge> : <Badge type="red">✗</Badge>}</div>
               </div>
               <div style={{ fontFamily: "'Instrument Serif',serif", fontStyle: "italic", fontSize: 34, color: r.color, lineHeight: 1 }}>{r.ops}</div>
-              <div style={{ fontSize: 9, color: C.light, marginBottom: 10, fontWeight: 600, textTransform: "uppercase" }}>total ops</div>
+              <div style={{ fontSize: 9, color: C.light, marginBottom: 10, fontWeight: 600, textTransform: "uppercase" }}>batch ops · setup included</div>
               <div style={{ marginBottom: 10 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", fontSize: 9, color: C.light, marginBottom: 4 }}>
                   <span>vs Fixed-Combo</span>
@@ -840,9 +1035,14 @@ export function ComparisonTable({ results }) {
               </div>
               <Divider />
               <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 4 }}>
-                {[["Adds", r.adds, r.color], ["Doubles", r.doubles, C.orange], ["Avg Time", r.time.toFixed(4) + "ms", C.green]].map(([l, v, cc]) => (
-                  <div key={l} style={{ display: "flex", justifyContent: "space-between", fontSize: 10 }}>
-                    <span style={{ color: C.light }}>{l}</span><span style={{ color: cc, fontWeight: 600 }}>{v}</span>
+                {[
+                  { label: "Setup Ops (once)", value: r.setupOps ?? 0, color: C.orange },
+                  { label: "Online Ops (batch)", value: r.onlineOps ?? r.ops, color: r.color },
+                  { label: "Mean Time / scalar", value: `${r.time.toFixed(4)}ms`, color: C.green },
+                  { label: "3-run range", value: r.timeSamples?.length ? `${Math.min(...r.timeSamples).toFixed(4)}–${Math.max(...r.timeSamples).toFixed(4)}ms` : "—", color: C.mid },
+                ].map(({ label, value, color }) => (
+                  <div key={label} style={{ display: "flex", justifyContent: "space-between", fontSize: 10 }}>
+                    <span style={{ color: C.light }}>{label}</span><span style={{ color, fontWeight: 600 }}>{value}</span>
                   </div>
                 ))}
               </div>
@@ -852,7 +1052,7 @@ export function ComparisonTable({ results }) {
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 16 }}>
         <Card>
-          <Label>Total Ops — all methods</Label>
+          <Label>Aggregate Ops per {results[0]?.batchSize ?? 1}-scalar batch</Label>
           <div style={{ height: 230, marginTop: 8 }}>
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={results} layout="vertical">
@@ -910,30 +1110,32 @@ export function ComparisonTable({ results }) {
         </Card>
       </div>
       <Card style={{ marginBottom: 16 }}>
-        <Label>Average Execution Time (3-run avg, ms)</Label>
+        <Label>Average Time per Scalar (3 measured batches, ms)</Label>
         <div style={{ height: 180, marginTop: 8 }}>
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={results}>
               <CartesianGrid strokeDasharray="3 5" stroke="#e2e8f0" />
               <XAxis dataKey="name" tick={{ fontSize: 8, fill: C.light }} axisLine={false} tickLine={false} />
               <YAxis tick={{ fontSize: 9, fill: C.light }} axisLine={false} tickLine={false} />
-              <Tooltip {...TT} formatter={(v) => [`${v.toFixed(4)} ms`, "Avg Time"]} />
+              <Tooltip {...TT} formatter={(v) => [`${Number(v ?? 0).toFixed(4)} ms`, "Avg Time"]} />
               <Bar dataKey="time" radius={[4, 4, 0, 0]}>{results.map((e, i) => <Cell key={i} fill={i === 0 ? C.green : e.color} opacity={i === 0 ? 1 : 0.7} />)}</Bar>
             </BarChart>
           </ResponsiveContainer>
         </div>
       </Card>
       <Card>
-        <Label>Speedup Summary — Fixed-Combo as 1.00× baseline</Label>
+        <Label>Operation Count vs Fixed-Combo Baseline — 1.00×</Label>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 12, marginTop: 12 }}>
-          {results.map((r, i) => {
+          {results.map(r => {
             const ratio = r.ops / baseline.ops;
-            const savings = ((1 - baseline.ops / r.ops) * 100);
+            const relativeOps = r.ops === baseline.ops
+              ? "same operation count as Fixed-Combo"
+              : `${Math.abs((r.ops - baseline.ops) / baseline.ops * 100).toFixed(0)}% ${r.ops < baseline.ops ? "fewer" : "more"} ops than Fixed-Combo`;
             return (
-              <div key={r.name} style={{ textAlign: "center", padding: "14px 10px", background: i === 0 ? r.color + "0d" : "#f8faff", border: `1.5px solid ${i === 0 ? r.color + "44" : "#e2e8f0"}`, borderRadius: 12 }}>
+              <div key={r.name} style={{ textAlign: "center", padding: "14px 10px", background: r.name === baseline.name ? r.color + "0d" : "#f8faff", border: `1.5px solid ${r.name === baseline.name ? r.color + "44" : "#e2e8f0"}`, borderRadius: 12 }}>
                 <div style={{ fontSize: 8.5, color: C.light, letterSpacing: ".12em", marginBottom: 8, textTransform: "uppercase", fontWeight: 700 }}>{r.name}</div>
-                <div style={{ fontFamily: "'Instrument Serif',serif", fontStyle: "italic", fontSize: 26, color: r.color }}>{i === 0 ? "1.00×" : `${ratio.toFixed(2)}×`}</div>
-                <div style={{ fontSize: 9, color: i === 0 ? C.green : C.orange, marginTop: 4, fontWeight: 600 }}>{i === 0 ? "✓ baseline" : `FC saves ${savings.toFixed(0)}% ops`}</div>
+                <div style={{ fontFamily: "'Instrument Serif',serif", fontStyle: "italic", fontSize: 26, color: r.color }}>{ratio.toFixed(2)}×</div>
+                <div style={{ fontSize: 9, color: r.name === baseline.name ? C.green : C.orange, marginTop: 4, fontWeight: 600 }}>{relativeOps}</div>
                 <div style={{ fontSize: 9, color: C.light, marginTop: 3 }}>{r.ops} ops · {r.time.toFixed(3)}ms</div>
               </div>
             );
@@ -947,21 +1149,21 @@ export function ComparisonTable({ results }) {
 // ═══════════════════════════════════════════════════════════════
 // LIVE BENCHMARK
 // ═══════════════════════════════════════════════════════════════
-export function LiveBenchmark({ validation, primary }) {
-  const [testMethod, setTestMethod] = useState(null);
-  const [liveData, setLiveData] = useState([]);
+export function LiveBenchmark({ validation, primary }: { validation: ECCValidation; primary: string }) {
+  const [testMethod, setTestMethod] = useState<string | null>(null);
+  const [liveData, setLiveData] = useState<Array<{ step: number; time: number; baseTime: number; ops: number; baseOps: number; adds: number; doubles: number }>>([]);
   const [running, setRunning] = useState(false);
-  const [done, setDone] = useState({});
-  const timerRef = useRef();
+  const [done, setDone] = useState<Record<string, { adds: number; doubles: number }>>({});
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const METHODS = [
     { id: "double-add",     label: "Double & Add",   icon: "⊕", desc: "Scan bits L→R, double always, add on '1'.", complexity: "O(n) adds · O(n) doubles", color: C.purple },
-    { id: "binary-naf",     label: "Binary NAF",     icon: "⊗", desc: "Non-Adjacent Form with sparse ±1 representation.",  complexity: "~O(n/3) avg adds", color: C.orange },
+    { id: "binary",         label: "Binary Method", icon: "⊗", desc: "Scan scalar bits LSB → MSB; conditionally add the current doubled point.", complexity: "O(n) adds + doubles", color: C.orange },
     { id: "sliding-window", label: "Sliding Window", icon: "◈", desc: "w=4 window with precomputed odd-multiples.", complexity: "O(n/w) adds + precomp", color: C.encPri },
   ];
-  const runMethod = (method) => {
+  const runMethod = (method: string) => {
     if (!validation.valid || running) return;
     setTestMethod(method); setLiveData([]); setRunning(true);
-    clearTimeout(timerRef.current);
+    if (timerRef.current) clearTimeout(timerRef.current);
     const { p, a, G, k } = validation;
     const STEPS = 30; let step = 0;
     const tick = () => {
@@ -969,7 +1171,7 @@ export function LiveBenchmark({ validation, primary }) {
       const t0 = performance.now();
       let result;
       if (method === "double-add") result = scalarMulDoubleAdd(frac, G, a, p);
-      else if (method === "binary-naf") result = scalarMulBinaryNAF(frac, G, a, p);
+      else if (method === "binary") result = scalarMulBinary(frac, G, a, p);
       else result = scalarMulSlidingWindow(frac, G, a, p);
       const elapsed = performance.now() - t0;
       const t1 = performance.now();

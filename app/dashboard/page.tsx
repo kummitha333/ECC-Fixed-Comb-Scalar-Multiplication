@@ -3,8 +3,8 @@
 import React, { useRef, useEffect, useState } from "react";
 import { motion, useScroll, useTransform, useSpring } from "framer-motion";
 import { 
-  Lock, Unlock, History, User as UserIcon, 
-  ArrowRight, Shield, Zap, Activity, ChevronLeft, LogOut 
+  Lock, Unlock,
+  ArrowRight, Shield, Activity, ChevronLeft, LogOut 
 } from "lucide-react";
 import Link from "next/link";
 import { supabase } from "@/app/lib/supabase";
@@ -17,13 +17,12 @@ export default function HorizontalTools() {
   const router = useRouter();
   
   // High-Level State Management
-  const [mounted, setMounted] = useState(false);
+  const mounted = React.useSyncExternalStore(() => () => {}, () => true, () => false);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
   const [userEmail, setUserEmail] = useState<string>("");
   const [handshakeLatency, setHandshakeLatency] = useState<string>("0.00");
 
   useEffect(() => {
-    setMounted(true);
     const verifyAuth = async () => {
       const startTime = performance.now();
       const { data: { user } } = await supabase.auth.getUser();
@@ -123,41 +122,41 @@ export default function HorizontalTools() {
             
             <p className="text-slate-400 text-xl font-medium max-w-md leading-relaxed">
               Scroll horizontally to access kernel utilities. 
-              The system is optimized for <span className="text-blue-600 font-bold">Fixed-Comb ECC</span> operations.
+              Explore ECC scalar multiplication and compare fixed-base methods with reusable precomputation.
             </p>
           </div>
 
           {/* TOOL: ENCRYPTION */}
           <Link href="/engine" >
           <HorizontalToolCard 
-            title="Entry Point"
-            desc="Initializes the ECC Engine"
+            title="ECC Workstation"
+            desc="Educational ECC calculations and file round-trip demo"
             icon={<Lock size={48} />}
             color="bg-green-600"
             isDark={true}
-            stats="9.1ms Latency"
+            stats="Demo mode"
           />
           </Link>
-          <Link href="/encryption" >
+          <Link href="/research-bench" >
           <HorizontalToolCard 
-            title="Encryption"
-            desc="AES-256 + FiCO ECC Hybrid Cycle"
+            title="Research Benchmark"
+            desc="Setup-aware fixed-base comparison with point validation"
             icon={<Lock size={48} />}
             color="bg-blue-600"
             isDark={true}
-            stats="9.1ms Latency"
+            stats="secp256k1 · 4 methods"
           />
           </Link>
 
           {/* TOOL: DECRYPTION */}
-           <Link href="/decryption" >
+           <Link href="/engine" >
           <HorizontalToolCard 
-            title="Decryption"
-            desc="Asymmetric Key Decapsulation"
+            title="Decrypt Demo Envelope"
+            desc="Restore files from the educational XOR envelope"
             icon={<Unlock size={48} />}
             color="bg-white"
             isDark={false}
-            stats="0.96 MB/s"
+            stats="Not for sensitive files"
           />
           </Link>
 
@@ -185,7 +184,7 @@ export default function HorizontalTools() {
 
 // --- REUSABLE MODULE COMPONENT ---
 
-function HorizontalToolCard({ title, desc, icon, color, isDark, stats }: any) {
+function HorizontalToolCard({ title, desc, icon, color, isDark, stats }: { title: string; desc: string; icon: React.ReactNode; color: string; isDark: boolean; stats: string }) {
   return (
     <div className={`flex-shrink-0 w-[450px] h-[600px] ${color} rounded-[4rem] p-16 shadow-2xl shadow-blue-100/20 border border-slate-100 flex flex-col justify-between group cursor-pointer transition-transform hover:scale-[1.02]`}>
       <div className={`${isDark ? 'bg-white/10' : 'bg-blue-50'} w-24 h-24 rounded-3xl flex items-center justify-center ${isDark ? 'text-white' : 'text-blue-600'}`}>

@@ -4,18 +4,19 @@ import { useState, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Lock, Unlock, ArrowLeftRight, Check,ArrowBigLeft } from "lucide-react";
 import { C, modeTokens, getStyles, Badge, HistoryPanel } from "./ECCShared";
+import type { ECCHistoryEntry, ECCParams } from "./ECCShared";
 import ECCEncrypt from "./ECCEncrypt";
 import ECCDecrypt from "./ECCDecrypt";
 import Link from "next/link";
 
 export default function ECCWorkstation() {
-  const [mode, setMode] = useState("encrypt");
-  const [history, setHistory] = useState([]);
+  const [mode, setMode] = useState<"encrypt" | "decrypt">("encrypt");
+  const [history, setHistory] = useState<ECCHistoryEntry[]>([]);
   const [lastEnvelope, setLastEnvelope] = useState("");
-  const [lastParams, setLastParams] = useState(null);
-  const [lastKey, setLastKey] = useState(null);
+  const [lastParams, setLastParams] = useState<ECCParams | null>(null);
+  const [lastKey, setLastKey] = useState<string | null>(null);
 
-  const addHistory = useCallback((entry) =>
+  const addHistory = useCallback((entry: ECCHistoryEntry) =>
     setHistory(prev => [{ ...entry, created_at: new Date().toISOString(), id: Date.now() }, ...prev.slice(0, 49)]),
     []
   );
@@ -61,6 +62,9 @@ export default function ECCWorkstation() {
         </div>
 
         {/* Mode toggle */}
+        <Link href="/research-bench" style={{ color: C.encPri, border: `1px solid ${C.encBorder}`, background: C.encPale, borderRadius: 9, padding: "8px 11px", fontSize: 9, fontWeight: 700, textDecoration: "none", whiteSpace: "nowrap" }}>
+          Research Bench
+        </Link>
         <div className="mode-toggle">
           <button className={`mode-tab ${isEnc ? "active" : ""}`} onClick={() => setMode("encrypt")}>
             <Lock size={12} /> Encrypt

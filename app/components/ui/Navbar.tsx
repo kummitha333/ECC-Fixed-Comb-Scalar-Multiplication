@@ -32,12 +32,11 @@ export const Navbar = () => {
       </motion.div>
 
       <motion.div style={{ color: textColor }} className="hidden md:flex items-center gap-8 text-sm font-bold opacity-90">
-        <Link href="#usage" className="hover:text-blue-500 transition-colors">Usage</Link>
-        <Link href="#algorithms" className="hover:text-blue-500 transition-colors">Algorithms</Link>
-        <Link href="#race" className="hover:text-blue-500 transition-colors">Performance</Link>
-        <Link href="/auth">
+        <Link href="/docs" className="hover:text-blue-500 transition-colors">Documentation</Link>
+        <Link href="/research-bench" className="hover:text-blue-500 transition-colors">Research Benchmark</Link>
+        <Link href="/engine">
           <button className="bg-blue-600 text-white px-7 py-2.5 rounded-xl font-bold flex items-center gap-2 shadow-xl shadow-blue-500/20 hover:bg-blue-700 transition-all hover:scale-105">
-            Vault <ChevronRight size={16} />
+            Workstation <ChevronRight size={16} />
           </button>
         </Link>
       </motion.div>

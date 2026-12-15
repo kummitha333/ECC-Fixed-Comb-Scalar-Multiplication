@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import { motion, AnimatePresence, useScroll, useTransform } from "framer-motion";
-import { Shield, Zap, TrendingUp, ArrowRight, Github, Code2, LineChart, Binary, ExternalLink, Menu, X } from "lucide-react";
+import { Shield, Zap, ArrowRight, Github, Code2, LineChart, ExternalLink, Menu, X } from "lucide-react";
 import Link from "next/link";
 
 // REUSABLE UI IMPORTS
@@ -39,7 +39,7 @@ const Navbar = () => {
         {/* Desktop Navigation */}
         <div className="hidden md:flex items-center gap-10 text-sm font-bold text-slate-600">
           <Link href="/docs" className="hover:text-blue-600 transition-colors">Documentation</Link>
-          <Link href="/benchmarks" className="hover:text-blue-600 transition-colors">Live Analysis</Link>
+          <Link href="/research-bench" className="hover:text-blue-600 transition-colors">Research Benchmark</Link>
           <Link href="/auth">
             <button className="bg-blue-600 text-white px-8 py-3 rounded-2xl shadow-xl shadow-blue-100 hover:scale-105 active:scale-95 transition-all">
               Get Started
@@ -62,10 +62,10 @@ const Navbar = () => {
             exit={{ opacity: 0, x: 50 }}
             className="fixed inset-0 z-[90] bg-white pt-32 px-12 flex flex-col gap-10 md:hidden"
           >
-            {['Documentation', 'Live Analysis', 'Vault'].map((item) => (
+            {['Documentation', 'Research Benchmark', 'Vault'].map((item) => (
               <Link 
                 key={item} 
-                href={item === 'Vault' ? '/auth' : `/${item.toLowerCase().replace(' ', '')}`}
+                href={item === 'Vault' ? '/auth' : item === 'Documentation' ? '/docs' : '/research-bench'}
                 onClick={() => setIsOpen(false)}
                 className="text-5xl font-black text-slate-900 tracking-tighter border-b border-slate-100 pb-6"
               >
@@ -107,7 +107,7 @@ export default function FiCOHomepage() {
             className="inline-flex items-center gap-2 px-5 py-2 rounded-full bg-white border border-slate-200 text-blue-600 text-[10px] font-black uppercase tracking-[0.2em] mb-12 shadow-sm"
           >
             <span className="h-2 w-2 rounded-full bg-blue-600 animate-pulse" />
-            Cryptography Suite v2.0
+            ECC Validation Workbench
           </motion.div>
 
           <motion.h1 
@@ -116,8 +116,8 @@ export default function FiCOHomepage() {
             transition={{ duration: 1, ease: [0.16, 1, 0.3, 1] }}
             className="text-6xl md:text-[10rem] font-black text-slate-900 tracking-tighter leading-[0.8] mb-12"
           >
-            Encryption <br />
-            <span className="text-blue-600">Perfected.</span>
+            ECC Methods <br />
+            <span className="text-blue-600">Measured.</span>
           </motion.h1>
 
           <motion.p 
@@ -126,8 +126,7 @@ export default function FiCOHomepage() {
             transition={{ delay: 0.4 }}
             className="text-xl md:text-3xl text-slate-500 max-w-3xl mx-auto mb-16 leading-relaxed font-medium px-4"
           >
-            An implementation of <strong>ECC Fixed Combo</strong>. 
-            Designed for sub-millisecond execution on real-world documents.
+            Compare four scalar multiplication methods with correctness checks and setup-aware fixed-base benchmarks.
           </motion.p>
 
           <motion.div 
@@ -136,9 +135,9 @@ export default function FiCOHomepage() {
             transition={{ delay: 0.5 }}
             className="flex flex-col sm:flex-row justify-center gap-6 px-4"
           >
-            <Link href="/auth" className="w-full sm:w-auto">
+            <Link href="/research-bench" className="w-full sm:w-auto">
               <button className="w-full px-12 py-6 bg-slate-900 text-white rounded-[2rem] font-bold flex items-center justify-center gap-3 hover:bg-blue-600 transition-all shadow-2xl hover:scale-105 active:scale-95">
-                Launch System <ArrowRight size={20} />
+                Run Research Benchmark <ArrowRight size={20} />
               </button>
             </Link>
             <Link href="/docs" className="w-full sm:w-auto">
@@ -162,17 +161,17 @@ export default function FiCOHomepage() {
             { 
               title: "Fixed Comb logic", 
               icon: <Zap />, 
-              text: "Utilizing structured matrix representation to achieve constant-time scalar multiplication and SPA resistance." 
+              text: "Uses a weighted lookup table for repeated fixed-base scalar multiplication. This JavaScript demo does not claim constant-time security." 
             },
             { 
               title: "Race Benchmarking", 
               icon: <LineChart />, 
-              text: "Watch real-time relative performance between Fixed Combo, Binary, and Sliding Window methods." 
+              text: "Compare four methods with setup cost counted once per fixed-base batch and verify each result against a reference." 
             },
             { 
-              title: "Hybrid Integrity", 
+              title: "Educational File Demo", 
               icon: <Shield />, 
-              text: "AES-256 document protection coupled with ECC key encapsulation for peak throughput and security." 
+              text: "The file round-trip uses a deterministic XOR demonstration only. It is not secure encryption and should not be used for sensitive files." 
             }
           ].map((item, i) => (
             <motion.div 

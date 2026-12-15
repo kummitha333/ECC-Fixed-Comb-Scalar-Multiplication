@@ -1,27 +1,16 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
-
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
 
 export const metadata: Metadata = {
   title: {
-    default: "Fico",
-    template: "%s - Workspace",
+    default: "ECC Fixed-Base Comb Workbench",
+    template: "%s - ECC Workbench",
   },
-  description: "A new step towards improving ECC",
+  description: "An ECC scalar multiplication validation workbench with setup-aware fixed-base benchmarks.",
   twitter: {
     card: "summary_large_image",
-    title: "Fico - ECC Workstation",
-    description: "A new step towards improving ECC",
+    title: "ECC Fixed-Base Comb Workbench",
+    description: "An ECC scalar multiplication validation workbench with setup-aware fixed-base benchmarks.",
   },
 };
 
@@ -32,11 +21,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en">
-      <body
-        className={`${geistSans.variable} ${geistMono.variable} antialiased`}
-      >
-        {children}
-      </body>
+      <body className="antialiased">{children}</body>
     </html>
   );
 }
