@@ -24,6 +24,8 @@ export default function AuthPortal() {
   const [confirmPassword, setConfirmPassword] = useState("");
 
   const [error, setError] = useState("");
+  const [confirmationPending, setConfirmationPending] = useState(false);
+  const [confirmationEmail, setConfirmationEmail] = useState("");
   const [showPassword, setShowPassword] = useState(false);
 
   const router = useRouter();
@@ -67,6 +69,12 @@ export default function AuthPortal() {
         : await FicoAuthService.handleSignUp(email, password);
 
       if (res.success) {
+        if (!isLogin && "hasSession" in res.data && !res.data.hasSession) {
+          setConfirmationEmail(email.trim());
+          setConfirmationPending(true);
+          setLoading(false);
+          return;
+        }
         setTimeout(() => {
           router.push("/dashboard");
           router.refresh();
@@ -127,6 +135,36 @@ export default function AuthPortal() {
 
         {/* RIGHT PANEL */}
         <div className="p-12 md:p-24 flex flex-col justify-center">
+          {confirmationPending ? (
+            <div className="text-center">
+              <div className="mx-auto mb-8 flex h-20 w-20 items-center justify-center rounded-3xl bg-blue-50 text-blue-600">
+                <Mail size={36} />
+              </div>
+              <h1 className="mb-4 text-4xl font-black tracking-tighter text-slate-900">
+                Check your email
+              </h1>
+              <p className="mb-3 font-medium leading-relaxed text-slate-500">
+                We sent an approval link to
+              </p>
+              <p className="mb-8 break-all font-bold text-slate-900">{confirmationEmail}</p>
+              <p className="mb-10 text-sm leading-relaxed text-slate-500">
+                Open the email and approve your account. After approval, come back here and sign in.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmationPending(false);
+                  setIsLogin(true);
+                  setPassword("");
+                  setConfirmPassword("");
+                }}
+                className="w-full rounded-3xl bg-blue-600 py-5 text-lg font-black text-white shadow-xl shadow-blue-500/20 transition-all hover:bg-blue-700"
+              >
+                Return to sign in
+              </button>
+            </div>
+          ) : (
+            <>
           <div className="mb-12">
             <h1 className="text-5xl font-black text-slate-900 tracking-tighter mb-3">
               {isLogin ? "Sign In" : "Sign Up"}
@@ -266,6 +304,8 @@ export default function AuthPortal() {
                 : "Existing node? Sign In"}
             </button>
           </div>
+            </>
+          )}
         </div>
       </motion.div>
     </div>

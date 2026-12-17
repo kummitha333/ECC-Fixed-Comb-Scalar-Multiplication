@@ -144,7 +144,7 @@ export const FicoAuthService = {
   async handleSignUp(
     email: string,
     pass: string
-  ): Promise<AuthResult<{ userId: string }>> {
+  ): Promise<AuthResult<{ userId: string; hasSession: boolean }>> {
     const cleanEmail = sanitizeEmail(email);
     if (!cleanEmail) {
       return { success: false, error: "Invalid email address." };
@@ -174,7 +174,10 @@ export const FicoAuthService = {
       );
     }
 
-    return { success: true, data: { userId: authData.user.id } };
+    return {
+      success: true,
+      data: { userId: authData.user.id, hasSession: authData.session !== null },
+    };
   },
 
   /**
