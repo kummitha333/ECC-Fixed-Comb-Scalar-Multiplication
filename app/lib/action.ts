@@ -154,6 +154,12 @@ export const FicoAuthService = {
     const { data: authData, error: authError } = await supabase.auth.signUp({
       email: cleanEmail,
       password: pass,
+      options: {
+        // Send confirmation back to the app that initiated registration. This
+        // keeps production links on the deployed domain instead of Supabase's
+        // default localhost URL, while preserving localhost for local testing.
+        emailRedirectTo: `${window.location.origin}/auth`,
+      },
     });
 
     if (authError || !authData.user) {
