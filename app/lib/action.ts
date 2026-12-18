@@ -208,9 +208,34 @@ export const FicoAuthService = {
     });
 
     if (error || !data.session || !data.user) {
+      let loginError = "Authentication failed.";
+
+      if (error?.code === "invalid_credentials") {
+        loginError = "Invalid credentials. Check your email and password.";
+
+        // Supabase deliberately uses one sign-in error for both unknown emails
+        // and incorrect passwords. Ask our server-side admin check to tell
+        // these cases apart without ever exposing the service key in the client.
+        try {
+          const response = await fetch("/api/auth/check-email", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email: cleanEmail }),
+          });
+          const result: { exists?: boolean } = await response.json();
+          if (response.ok && typeof result.exists === "boolean" && !result.exists) {
+            loginError = "User does not exist. Please sign up first.";
+          }
+        } catch {
+          // Keep the normal credential error if the lookup is unavailable.
+        }
+      } else if (error) {
+        loginError = error.message;
+      }
+
       return {
         success: false,
-        error: error?.message ?? "Authentication failed.",
+        error: loginError,
       };
     }
 
